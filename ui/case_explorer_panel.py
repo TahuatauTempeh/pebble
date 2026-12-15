@@ -281,7 +281,8 @@ class CaseExplorerPanel(BasePanel):
             return
 
         self._case_header_var.set(
-            f"Case ID: {summary['case_id']}   |   Events: {summary['event_count']:,}   |   "
+            f"Case ID: {summary['case_id']}   |   Variant: {summary.get('variant_name', '-')}   |   "
+            f"Events: {summary['event_count']:,}   |   "
             f"Cycle Time: {summary['duration_days']:.4f} days ({summary['duration_hours']:.2f} hours)\n"
             f"Start: {summary['start_time']}   ->   End: {summary['end_time']}"
         )

@@ -1,10 +1,14 @@
-# factory that builds optional preset queries (such as FBPM Chapter 11 exercises)
-# using the exact same general-purpose analyzer classes
+# factory that builds general-purpose case analyzers and optional exercise presets
+# using the exact same polymorphic analyzer hierarchy
 
+from core.analyzers.activity_duration_analyzer import ActivityDurationAnalyzer
 from core.analyzers.all_cases_analyzer import AllCasesAnalyzer
+from core.analyzers.case_duration_threshold_analyzer import CaseDurationThresholdAnalyzer
 from core.analyzers.contains_activity_analyzer import ContainsActivityAnalyzer
+from core.analyzers.date_range_analyzer import DateRangeAnalyzer
 from core.analyzers.endpoint_activity_analyzer import EndpointActivityAnalyzer
 from core.analyzers.eventually_follows_analyzer import EventuallyFollowsAnalyzer
+from core.analyzers.not_contains_activity_analyzer import NotContainsActivityAnalyzer
 from core.analyzers.repeated_activity_analyzer import RepeatedActivityAnalyzer
 from core.analyzers.same_resource_analyzer import SameResourceAnalyzer
 
@@ -109,6 +113,12 @@ class AnalysisPresetFactory:
         position="last",
         min_occurrences=2,
         lifecycle="any",
+        start_date=None,
+        end_date=None,
+        date_mode="events",
+        occurrence_mode="first_to_last",
+        threshold_operator="none",
+        threshold_days=None,
         custom_title=None,
     ):
         """instantiate the appropriate BaseCaseAnalyzer subclass polymorphically."""
@@ -119,6 +129,15 @@ class AnalysisPresetFactory:
             if not activity_a:
                 raise ValueError("Please select an activity for the Contains rule.")
             return ContainsActivityAnalyzer(
+                activity_name=activity_a,
+                lifecycle_filter=lifecycle,
+                custom_title=custom_title,
+            )
+
+        if rule_type == "not_contains":
+            if not activity_a:
+                raise ValueError("Please select an activity for the Does Not Contain rule.")
+            return NotContainsActivityAnalyzer(
                 activity_name=activity_a,
                 lifecycle_filter=lifecycle,
                 custom_title=custom_title,
@@ -162,6 +181,33 @@ class AnalysisPresetFactory:
                 first_activity=activity_a,
                 second_activity=activity_b,
                 lifecycle_filter=lifecycle,
+                custom_title=custom_title,
+            )
+
+        if rule_type == "date_range":
+            return DateRangeAnalyzer(
+                start_date=start_date,
+                end_date=end_date,
+                filter_mode=date_mode,
+                custom_title=custom_title,
+            )
+
+        if rule_type == "activity_duration":
+            return ActivityDurationAnalyzer(
+                first_activity=activity_a,
+                second_activity=activity_b,
+                occurrence_mode=occurrence_mode,
+                threshold_operator=threshold_operator,
+                threshold_days=threshold_days,
+                lifecycle_filter=lifecycle,
+                custom_title=custom_title,
+            )
+
+        if rule_type == "case_duration":
+            op_to_use = threshold_operator if threshold_operator != "none" else "<="
+            return CaseDurationThresholdAnalyzer(
+                threshold_operator=op_to_use,
+                threshold_days=threshold_days,
                 custom_title=custom_title,
             )
 

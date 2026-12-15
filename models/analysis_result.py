@@ -19,6 +19,9 @@ class AnalysisResult:
         matched_cases_df,
         evidence_df=None,
         notes=None,
+        unique_variant_count=0,
+        sublog_override=None,
+        duration_metric_label="Cycle Time",
     ):
         # attributes
         self._analysis_title = analysis_title
@@ -31,6 +34,9 @@ class AnalysisResult:
         self._matched_cases_df = matched_cases_df
         self._evidence_df = evidence_df if evidence_df is not None else pd.DataFrame()
         self._notes = list(notes) if notes else []
+        self._unique_variant_count = int(unique_variant_count)
+        self._sublog_override = sublog_override
+        self._duration_metric_label = duration_metric_label
         self._evidence_by_case = None
 
     # getters
@@ -59,6 +65,15 @@ class AnalysisResult:
 
     def get_median_cycle_time_days(self):
         return self._median_cycle_time_days
+
+    def get_unique_variant_count(self):
+        return self._unique_variant_count
+
+    def get_sublog_override(self):
+        return self._sublog_override
+
+    def get_duration_metric_label(self):
+        return self._duration_metric_label
 
     def get_matched_cases_df(self):
         return self._matched_cases_df.copy()
@@ -113,6 +128,8 @@ class AnalysisResult:
             "Matched Cases": self._matched_case_count,
             "Total Cases (Denominator)": self._total_case_count,
             "Percentage (%)": round(self.get_percentage(), 4),
-            "Mean Cycle Time (days)": mean_display,
-            "Median Cycle Time (days)": median_display,
+            "Unique Variants": self._unique_variant_count,
+            "Duration Metric": self._duration_metric_label,
+            "Mean Duration (days)": mean_display,
+            "Median Duration (days)": median_display,
         }

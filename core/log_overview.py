@@ -13,7 +13,7 @@ class LogOverviewCalculator:
     def build_summary(self, event_log):
         """return a dictionary of core dataset metrics."""
         dataframe = event_log.get_dataframe()
-        case_durations = event_log.get_case_durations()
+        case_durations = event_log.get_case_durations_ref()
         timestamp_column = event_log.get_timestamp_column()
 
         start_timestamp = dataframe[timestamp_column].min()
@@ -30,6 +30,9 @@ class LogOverviewCalculator:
             "total_cases": event_log.get_total_cases(),
             "total_events": event_log.get_total_events(),
             "unique_activities": len(event_log.get_unique_activities()),
+            "unique_variants": event_log.get_unique_variant_count(),
+            "longest_case": event_log.get_longest_case(),
+            "shortest_case": event_log.get_shortest_case(),
             "start_timestamp": str(start_timestamp),
             "end_timestamp": str(end_timestamp),
             "mean_cycle_time_days": mean_duration_days,
@@ -46,6 +49,10 @@ class LogOverviewCalculator:
             "resource_column": event_log.get_resource_column() or "Not present",
             "available_attributes": event_log.get_available_columns(),
         }
+
+    def build_variants_table(self, event_log):
+        """return a dataframe of ranked case variants and their frequency/duration."""
+        return event_log.get_variants_summary_df()
 
     def build_activity_frequency_table(self, event_log):
         """return a dataframe counting events and unique cases per activity."""

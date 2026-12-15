@@ -1,15 +1,23 @@
-# unit tests for Stage 2: Alpha Miner, Inductive Miner, Soundness, 4 quality metrics,
-# and PNG/SVG Petri net rendering
+# unit tests for Stage 2 + Comparison: Alpha Miner, Heuristics Miner, Inductive Miner,
+# Soundness, 4 quality metrics, PNG/SVG Petri net rendering, and multi-model CSV export
 
 import os
 
+import pandas as pd
 import pytest
 
 from core.discovery import (
     AlphaProcessMiner,
+    HeuristicsProcessMiner,
     InductiveProcessMiner,
     MatplotlibPetriNetRenderer,
     PetriNetEvaluator,
+)
+from core.discovery.model_evaluator import _metric_timeout
+from core.discovery.discovery_worker import (
+    run_compare_all_job,
+    run_discovery_job,
+    run_evaluation_job,
 )
 from core.exporter import DiscoveryMetricsCsvExporter
 from tests.synthetic_log_builder import SyntheticLogBuilder
@@ -34,6 +42,7 @@ def _build_sepsis_like_log():
     "miner",
     [
         AlphaProcessMiner(),
+        HeuristicsProcessMiner(dependency_threshold=0.5),
         InductiveProcessMiner(noise_threshold=0.0),
     ],
 )
@@ -73,10 +82,35 @@ def test_discovery_soundness_metrics_and_rendering(miner, tmp_path):
     assert os.path.exists(png_path) and os.path.getsize(png_path) > 1000
     assert os.path.exists(svg_path) and os.path.getsize(svg_path) > 1000
 
-    # verify metrics CSV export
+    # verify single-model metrics CSV export
     csv_path = str(tmp_path / "metrics.csv")
     DiscoveryMetricsCsvExporter().export(discovery_result, csv_path)
     assert os.path.exists(csv_path) and os.path.getsize(csv_path) > 50
+
+
+def test_multi_model_comparison_csv_export(tmp_path):
+    event_log = _build_sepsis_like_log()
+    evaluator = PetriNetEvaluator()
+    results = []
+    for miner in (
+        AlphaProcessMiner(),
+        HeuristicsProcessMiner(dependency_threshold=0.5),
+        InductiveProcessMiner(noise_threshold=0.0),
+    ):
+        res = miner.discover(event_log)
+        evaluator.check_soundness(res)
+        evaluator.evaluate_quality(event_log, res)
+        results.append(res)
+
+    comparison_csv = str(tmp_path / "comparison.csv")
+    DiscoveryMetricsCsvExporter().export(results, comparison_csv)
+    df = pd.read_csv(comparison_csv)
+    assert len(df) == 3
+    assert df["Algorithm"].tolist() == [
+        "Alpha Miner",
+        "Heuristics Miner",
+        "Inductive Miner",
+    ]
 
 
 def test_case_subset_creation():
@@ -84,3 +118,85 @@ def test_case_subset_creation():
     subset = event_log.create_case_subset(2)
     assert subset.get_total_cases() == 2
     assert "subset: 2 cases" in subset.get_file_name()
+
+
+def test_metric_timeout_records_na_on_slow_call(monkeypatch):
+    import time
+    import pm4py
+
+    with pytest.raises(TimeoutError, match="Timed out after 1s"):
+        with _metric_timeout(1):
+            time.sleep(2)
+
+    event_log = _build_sepsis_like_log()
+    disc_res = InductiveProcessMiner(noise_threshold=0.0).discover(event_log)
+
+    def slow_precision(*_args, **_kwargs):
+        time.sleep(2)
+        return 0.5
+
+    monkeypatch.setattr(pm4py, "precision_token_based_replay", slow_precision)
+    metrics = PetriNetEvaluator().evaluate_quality(
+        event_log,
+        disc_res,
+        timeout_seconds=1,
+    )
+    assert metrics.get_fitness() is not None
+    assert metrics.get_precision() is None
+    assert "Timed out after 1s" in metrics.format_metric("precision")
+    assert metrics.get_generalization() is not None
+    assert metrics.get_simplicity() is not None
+
+
+def test_slim_dataframe_and_discovery_worker_jobs():
+    event_log = _build_sepsis_like_log()
+    slim_df = event_log.get_slim_dataframe()
+    assert list(slim_df.columns) == [
+        event_log.get_case_column(),
+        event_log.get_activity_column(),
+        event_log.get_timestamp_column(),
+    ]
+
+    messages = []
+    disc_res, png_path, renderer_name = run_discovery_job(
+        status_callback=messages.append,
+        slim_df=slim_df,
+        case_col=event_log.get_case_column(),
+        activity_col=event_log.get_activity_column(),
+        timestamp_col=event_log.get_timestamp_column(),
+        dataset_label=event_log.get_file_name(),
+        algo_name="Inductive Miner",
+        param_value=0.0,
+        renderer_pref="matplotlib",
+        rankdir="LR",
+    )
+    assert os.path.exists(png_path) and os.path.getsize(png_path) > 1000
+    assert "Built-in" in renderer_name
+    os.remove(png_path)
+
+    soundness, metrics = run_evaluation_job(
+        status_callback=messages.append,
+        slim_df=slim_df,
+        case_col=event_log.get_case_column(),
+        activity_col=event_log.get_activity_column(),
+        timestamp_col=event_log.get_timestamp_column(),
+        discovery_result=disc_res,
+    )
+    assert soundness.get_status_label() == "Sound"
+    assert metrics.get_fitness() == pytest.approx(1.0, rel=1e-4)
+
+    entries, first_png, _r_name = run_compare_all_job(
+        status_callback=messages.append,
+        slim_df=slim_df,
+        case_col=event_log.get_case_column(),
+        activity_col=event_log.get_activity_column(),
+        timestamp_col=event_log.get_timestamp_column(),
+        dataset_label=event_log.get_file_name(),
+        dep_threshold=0.5,
+        noise_threshold=0.0,
+        renderer_pref="matplotlib",
+        rankdir="LR",
+    )
+    assert len(entries) == 3
+    assert os.path.exists(first_png)
+    os.remove(first_png)

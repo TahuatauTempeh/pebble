@@ -1,14 +1,18 @@
-# unit tests covering all 8 required edge cases from Stage 1 Section 8
-# plus general-purpose tests on a non-BPIC17 healthcare dataset
+# unit tests covering Stage 1 Section 8 edge cases plus general-purpose analyzers:
+# NotContainsActivityAnalyzer, DateRangeAnalyzer, ActivityDurationAnalyzer, CaseDurationThresholdAnalyzer
 
 import pandas as pd
 import pytest
 
 from core.analyzers import (
+    ActivityDurationAnalyzer,
     AllCasesAnalyzer,
+    CaseDurationThresholdAnalyzer,
     ContainsActivityAnalyzer,
+    DateRangeAnalyzer,
     EndpointActivityAnalyzer,
     EventuallyFollowsAnalyzer,
+    NotContainsActivityAnalyzer,
     RepeatedActivityAnalyzer,
     SameResourceAnalyzer,
 )
@@ -57,14 +61,16 @@ def _build_edge_case_log():
     return builder.build_event_log()
 
 
-def test_contains_counts_duplicate_event_case_once_and_allows_overlap():
+def test_contains_and_not_contains_with_variant_counts():
     event_log = _build_edge_case_log()
 
     accepted = ContainsActivityAnalyzer("O_Accepted").run(event_log)
     refused = ContainsActivityAnalyzer("O_Refused").run(event_log)
+    not_accepted = NotContainsActivityAnalyzer("O_Accepted").run(event_log)
 
     accepted_ids = set(accepted.get_matched_cases_df()["case_id"])
     refused_ids = set(refused.get_matched_cases_df()["case_id"])
+    not_accepted_ids = set(not_accepted.get_matched_cases_df()["case_id"])
 
     assert accepted_ids == {
         "CASE_DUP_ACCEPT",
@@ -72,9 +78,16 @@ def test_contains_counts_duplicate_event_case_once_and_allows_overlap():
         "CASE_BOTH_REFUSED_ACCEPTED",
     }
     assert accepted.get_matched_case_count() == 3
+    assert accepted.get_unique_variant_count() == 3
     assert refused_ids == {"CASE_BOTH_REFUSED_ACCEPTED"}
-    # Case with both O_Refused and O_Accepted qualifies for both contains queries
     assert "CASE_BOTH_REFUSED_ACCEPTED" in accepted_ids & refused_ids
+    assert not_accepted_ids == {
+        "CASE_SCHED_ONLY",
+        "CASE_DIFF_RES",
+        "CASE_SAME_RES",
+        "CASE_BLANK_RES",
+    }
+    assert not_accepted.get_unique_variant_count() == 2
 
 
 def test_endpoint_only_matches_last_event_not_middle_event():
@@ -125,6 +138,67 @@ def test_eventually_follows_non_adjacent_and_reverse_order():
 
     evidence = follows.get_evidence_df()
     assert int(evidence.loc[0, "events_between"]) == 1
+
+
+def test_date_range_analyzer_events_and_cases_modes():
+    builder = SyntheticLogBuilder()
+    # C1 spans May 20 -> June 05 (2 events before June 1, 2 after)
+    builder.add_event("C1", "Pre", "2026-05-20 10:00:00+00:00")
+    builder.add_event("C1", "Start", "2026-06-01 00:00:00+00:00")
+    builder.add_event("C1", "End", "2026-06-05 00:00:00+00:00")
+    # C2 lies fully in June
+    builder.add_event("C2", "Start", "2026-06-02 00:00:00+00:00")
+    builder.add_event("C2", "End", "2026-06-03 00:00:00+00:00")
+    event_log = builder.build_event_log()
+
+    events_filter = DateRangeAnalyzer(start_date="2026-06-01", filter_mode="events")
+    events_res = events_filter.run(event_log)
+    assert events_res.get_matched_case_count() == 2
+    assert events_res.get_unique_variant_count() == 1
+    # C1 trimmed to 4 days, C2 = 1 day -> mean = 2.5 days
+    assert events_res.get_mean_cycle_time_days() == pytest.approx(2.5, rel=1e-4)
+
+    sublog = events_filter.build_sublog(event_log, events_res)
+    assert sublog.get_total_events() == 4
+    assert sublog.get_unique_variant_count() == 1
+
+    starting_res = DateRangeAnalyzer(
+        start_date="2026-06-01",
+        filter_mode="cases_starting",
+    ).run(event_log)
+    assert set(starting_res.get_matched_cases_df()["case_id"]) == {"C2"}
+
+
+def test_activity_duration_and_case_duration_thresholds():
+    builder = SyntheticLogBuilder()
+    # C1: Step_A -> Step_B = 2.0 days (total trace = 3.0 days)
+    builder.add_event("C1", "Prep", "2026-01-01 00:00:00+00:00")
+    builder.add_event("C1", "Step_A", "2026-01-02 00:00:00+00:00")
+    builder.add_event("C1", "Step_B", "2026-01-04 00:00:00+00:00")
+    # C2: Step_A -> Step_B = 5.0 days (different variant)
+    builder.add_event("C2", "Step_A", "2026-01-01 00:00:00+00:00")
+    builder.add_event("C2", "Wait", "2026-01-03 00:00:00+00:00")
+    builder.add_event("C2", "Step_B", "2026-01-06 00:00:00+00:00")
+    event_log = builder.build_event_log()
+
+    all_pairs = ActivityDurationAnalyzer("Step_A", "Step_B").run(event_log)
+    assert all_pairs.get_matched_case_count() == 2
+    assert all_pairs.get_mean_cycle_time_days() == pytest.approx(3.5, rel=1e-4)
+
+    under_3 = ActivityDurationAnalyzer(
+        "Step_A", "Step_B", threshold_operator="<=", threshold_days=3.0
+    ).run(event_log)
+    over_3 = ActivityDurationAnalyzer(
+        "Step_A", "Step_B", threshold_operator=">", threshold_days=3.0
+    ).run(event_log)
+
+    assert set(under_3.get_matched_cases_df()["case_id"]) == {"C1"}
+    assert under_3.get_unique_variant_count() == 1
+    assert set(over_3.get_matched_cases_df()["case_id"]) == {"C2"}
+    assert over_3.get_unique_variant_count() == 1
+
+    cycle_over_4 = CaseDurationThresholdAnalyzer(">", 4.0).run(event_log)
+    assert set(cycle_over_4.get_matched_cases_df()["case_id"]) == {"C2"}
 
 
 def test_analyzers_work_generically_on_different_dataset_without_lifecycle():

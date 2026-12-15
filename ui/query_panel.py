@@ -1,27 +1,30 @@
-# general-purpose case query & analysis panel (F03-F07)
+# general-purpose case query & analysis panel (F03-F07 + variants, date/duration filters, sublog chaining/export)
 # uses lightweight 200-row paginated tables, treeview reuse, and lazy evidence rendering
-# so switching queries and inspecting large logs stays responsive
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from core.analyzers.preset_factory import AnalysisPresetFactory
 from core.case_explorer import CaseExplorerService
-from core.exporter import CaseListCsvExporter, SummaryCsvExporter
+from core.exporter import CaseListCsvExporter, SummaryCsvExporter, XesSublogExporter
 from ui.base_panel import BasePanel
 
 
 class QueryPanel(BasePanel):
-    """general-purpose polymorphic case analyzer interface with optional exercise presets."""
+    """general-purpose polymorphic case analyzer interface with sublog export & presets."""
 
     _PAGE_SIZE = 200
     _RULE_OPTIONS = [
         ("All Cases & Cycle Time", "all_cases"),
         ("Contains Activity", "contains"),
+        ("Does Not Contain Activity", "not_contains"),
         ("Endpoint Activity (First / Last)", "endpoint"),
         ("Repeated Activity (Min Occurrences)", "repeated"),
         ("Repeated by Same Resource", "same_resource"),
         ("Eventually Follows (A -> B)", "eventually_follows"),
+        ("Date / Timeframe Filter", "date_range"),
+        ("Activity-to-Activity Duration (A -> B)", "activity_duration"),
+        ("Case Duration Threshold", "case_duration"),
     ]
 
     # constructor
@@ -30,6 +33,7 @@ class QueryPanel(BasePanel):
         self._case_explorer_service = CaseExplorerService()
         self._summary_exporter = SummaryCsvExporter()
         self._case_list_exporter = CaseListCsvExporter()
+        self._xes_exporter = XesSublogExporter()
 
         self._label_to_rule = {label: code for label, code in self._RULE_OPTIONS}
         self._rule_to_label = {code: label for label, code in self._RULE_OPTIONS}
@@ -37,6 +41,7 @@ class QueryPanel(BasePanel):
         self._presets = AnalysisPresetFactory.get_fbpm_chapter11_presets()
         self._preset_by_label = {item["label"]: item for item in self._presets}
 
+        self._current_analyzer = None
         self._current_result = None
         self._suite_results = []
         self._filtered_cases_df = None
@@ -56,6 +61,15 @@ class QueryPanel(BasePanel):
         self._position_var = tk.StringVar(value="last")
         self._min_occ_var = tk.StringVar(value="2")
         self._lifecycle_var = tk.StringVar(value="any")
+
+        # date & duration parameters
+        self._start_date_var = tk.StringVar(value="")
+        self._end_date_var = tk.StringVar(value="")
+        self._date_mode_var = tk.StringVar(value="events")
+        self._duration_op_var = tk.StringVar(value="none")
+        self._threshold_days_var = tk.StringVar(value="3")
+        self._pair_mode_var = tk.StringVar(value="first_to_last")
+
         self._preset_var = tk.StringVar(value=self._presets[0]["label"])
         self._case_search_var = tk.StringVar(value="")
 
@@ -63,6 +77,7 @@ class QueryPanel(BasePanel):
         self._matched_count_var = tk.StringVar(value="-")
         self._denominator_var = tk.StringVar(value="-")
         self._percentage_var = tk.StringVar(value="-")
+        self._variants_count_var = tk.StringVar(value="-")
         self._mean_cycle_var = tk.StringVar(value="-")
         self._median_cycle_var = tk.StringVar(value="-")
         self._rule_summary_var = tk.StringVar(
@@ -88,14 +103,15 @@ class QueryPanel(BasePanel):
         # row 0: general-purpose query builder card
         builder_card = ttk.Labelframe(
             self,
-            text="General-Purpose Case Query Builder (Works on Any Event Log)",
+            text="General-Purpose Case Query & Sublog Builder (Works on Any Event Log)",
             style="Card.TLabelframe",
             padding=(12, 8),
         )
         builder_card.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
         for col_index in range(6):
-            builder_card.columnconfigure(col_index, weight=1 if col_index in (1, 3) else 0)
+            builder_card.columnconfigure(col_index, weight=1 if col_index in (1, 3, 5) else 0)
 
+        # query row 0: Rule, Activity A, Lifecycle
         ttk.Label(builder_card, text="Rule Type:", style="CardText.TLabel").grid(
             row=0, column=0, sticky="w", padx=(0, 6), pady=3
         )
@@ -104,7 +120,7 @@ class QueryPanel(BasePanel):
             textvariable=self._rule_label_var,
             values=[label for label, _code in self._RULE_OPTIONS],
             state="readonly",
-            width=30,
+            width=32,
         )
         self._rule_combo.grid(row=0, column=1, sticky="ew", padx=(0, 12), pady=3)
         self._rule_combo.bind("<<ComboboxSelected>>", lambda _e: self._update_control_states())
@@ -115,7 +131,7 @@ class QueryPanel(BasePanel):
         self._activity_a_combo = ttk.Combobox(
             builder_card,
             textvariable=self._activity_a_var,
-            width=28,
+            width=26,
         )
         self._activity_a_combo.grid(row=0, column=3, sticky="ew", padx=(0, 12), pady=3)
 
@@ -130,13 +146,14 @@ class QueryPanel(BasePanel):
         )
         self._lifecycle_combo.grid(row=0, column=5, sticky="ew", pady=3)
 
-        ttk.Label(builder_card, text="Activity B (Follows):", style="CardText.TLabel").grid(
+        # query row 1: Activity B, Endpoint Position, Min Occurrences
+        ttk.Label(builder_card, text="Activity B (Follows/Dur):", style="CardText.TLabel").grid(
             row=1, column=0, sticky="w", padx=(0, 6), pady=3
         )
         self._activity_b_combo = ttk.Combobox(
             builder_card,
             textvariable=self._activity_b_var,
-            width=30,
+            width=32,
         )
         self._activity_b_combo.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=3)
 
@@ -148,7 +165,7 @@ class QueryPanel(BasePanel):
             textvariable=self._position_var,
             values=["last", "first"],
             state="readonly",
-            width=12,
+            width=14,
         )
         self._position_combo.grid(row=1, column=3, sticky="w", padx=(0, 12), pady=3)
 
@@ -164,9 +181,78 @@ class QueryPanel(BasePanel):
         )
         self._min_occ_spin.grid(row=1, column=5, sticky="w", pady=3)
 
-        # buttons row inside query builder
+        # query row 2: Start Date, End Date, Date Mode
+        ttk.Label(builder_card, text="Start Date (UTC):", style="CardText.TLabel").grid(
+            row=2, column=0, sticky="w", padx=(0, 6), pady=3
+        )
+        self._start_date_entry = ttk.Entry(
+            builder_card,
+            textvariable=self._start_date_var,
+            width=22,
+        )
+        self._start_date_entry.grid(row=2, column=1, sticky="ew", padx=(0, 12), pady=3)
+
+        ttk.Label(builder_card, text="End Date (UTC):", style="CardText.TLabel").grid(
+            row=2, column=2, sticky="w", padx=(0, 6), pady=3
+        )
+        self._end_date_entry = ttk.Entry(
+            builder_card,
+            textvariable=self._end_date_var,
+            width=22,
+        )
+        self._end_date_entry.grid(row=2, column=3, sticky="ew", padx=(0, 12), pady=3)
+
+        ttk.Label(builder_card, text="Date Filter Mode:", style="CardText.TLabel").grid(
+            row=2, column=4, sticky="w", padx=(0, 6), pady=3
+        )
+        self._date_mode_combo = ttk.Combobox(
+            builder_card,
+            textvariable=self._date_mode_var,
+            values=["events", "cases_starting", "cases_contained"],
+            state="readonly",
+            width=16,
+        )
+        self._date_mode_combo.grid(row=2, column=5, sticky="ew", pady=3)
+
+        # query row 3: Duration Operator, Threshold (days), Pair Occurrence Mode
+        ttk.Label(builder_card, text="Duration Condition:", style="CardText.TLabel").grid(
+            row=3, column=0, sticky="w", padx=(0, 6), pady=3
+        )
+        self._duration_op_combo = ttk.Combobox(
+            builder_card,
+            textvariable=self._duration_op_var,
+            values=["none", "<=", "<", ">=", ">"],
+            state="readonly",
+            width=12,
+        )
+        self._duration_op_combo.grid(row=3, column=1, sticky="w", padx=(0, 12), pady=3)
+        self._duration_op_combo.bind("<<ComboboxSelected>>", lambda _e: self._update_control_states())
+
+        ttk.Label(builder_card, text="Threshold (days):", style="CardText.TLabel").grid(
+            row=3, column=2, sticky="w", padx=(0, 6), pady=3
+        )
+        self._threshold_entry = ttk.Entry(
+            builder_card,
+            textvariable=self._threshold_days_var,
+            width=14,
+        )
+        self._threshold_entry.grid(row=3, column=3, sticky="w", padx=(0, 12), pady=3)
+
+        ttk.Label(builder_card, text="A -> B Pair Mode:", style="CardText.TLabel").grid(
+            row=3, column=4, sticky="w", padx=(0, 6), pady=3
+        )
+        self._pair_mode_combo = ttk.Combobox(
+            builder_card,
+            textvariable=self._pair_mode_var,
+            values=["first_to_last", "first_to_first"],
+            state="readonly",
+            width=16,
+        )
+        self._pair_mode_combo.grid(row=3, column=5, sticky="ew", pady=3)
+
+        # query row 4: action buttons + optional FBPM Ch. 11 presets
         action_bar = ttk.Frame(builder_card, style="Card.TFrame")
-        action_bar.grid(row=2, column=0, columnspan=6, sticky="ew", pady=(8, 2))
+        action_bar.grid(row=4, column=0, columnspan=6, sticky="ew", pady=(8, 2))
 
         ttk.Button(
             action_bar,
@@ -179,7 +265,7 @@ class QueryPanel(BasePanel):
             text="Reset Results",
             style="Secondary.TButton",
             command=self.reset_view,
-        ).pack(side="left", padx=(0, 16))
+        ).pack(side="left", padx=(0, 14))
 
         ttk.Label(
             action_bar,
@@ -191,7 +277,7 @@ class QueryPanel(BasePanel):
             textvariable=self._preset_var,
             values=[item["label"] for item in self._presets],
             state="readonly",
-            width=42,
+            width=40,
         )
         self._preset_combo.pack(side="left", padx=(0, 6))
         ttk.Button(
@@ -207,24 +293,25 @@ class QueryPanel(BasePanel):
             command=self._run_fbpm_suite,
         ).pack(side="left")
 
-        # row 1: kpi strip
+        # row 1: kpi strip (6 cards including Unique Variants)
         kpi_row = ttk.Frame(self, padding=(12, 4, 12, 4))
         kpi_row.grid(row=1, column=0, sticky="ew")
-        for col_index in range(5):
+        for col_index in range(6):
             kpi_row.columnconfigure(col_index, weight=1)
 
         kpis = [
             ("Matched Cases", self._matched_count_var),
-            ("Total Cases (Denominator)", self._denominator_var),
+            ("Total Cases (Denom.)", self._denominator_var),
             ("Percentage (%)", self._percentage_var),
-            ("Mean Cycle Time (days)", self._mean_cycle_var),
-            ("Median Cycle Time (days)", self._median_cycle_var),
+            ("Unique Variants", self._variants_count_var),
+            ("Mean Duration (days)", self._mean_cycle_var),
+            ("Median Duration (days)", self._median_cycle_var),
         ]
         for col_index, (title, variable) in enumerate(kpis):
             card = self.create_kpi_card(kpi_row, title, variable)
             card.grid(row=0, column=col_index, sticky="nsew", padx=(0 if col_index == 0 else 8, 0))
 
-        # row 2: applied rule + export bar
+        # row 2: applied rule + sublog chaining / export bar
         rule_card = ttk.Frame(self, style="Card.TFrame", padding=(12, 8))
         rule_card.configure(borderwidth=1, relief="solid")
         rule_card.grid(row=2, column=0, sticky="ew", padx=12, pady=(2, 6))
@@ -234,12 +321,24 @@ class QueryPanel(BasePanel):
             rule_card,
             textvariable=self._rule_summary_var,
             style="CardText.TLabel",
-            wraplength=880,
+            wraplength=700,
             justify="left",
         ).grid(row=0, column=0, sticky="w")
 
         export_box = ttk.Frame(rule_card, style="Card.TFrame")
         export_box.grid(row=0, column=1, sticky="e", padx=(12, 0))
+        ttk.Button(
+            export_box,
+            text="Use as Active Log",
+            style="Primary.TButton",
+            command=self._activate_current_sublog,
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
+            export_box,
+            text="Export Sublog (.xes / .gz)",
+            style="Secondary.TButton",
+            command=self._export_sublog_xes,
+        ).pack(side="left", padx=(0, 6))
         ttk.Button(
             export_box,
             text="Export Summary CSV",
@@ -248,7 +347,7 @@ class QueryPanel(BasePanel):
         ).pack(side="left", padx=(0, 6))
         ttk.Button(
             export_box,
-            text="Export Matched Cases CSV",
+            text="Export Cases CSV",
             style="Secondary.TButton",
             command=self._export_cases_csv,
         ).pack(side="left")
@@ -305,7 +404,9 @@ class QueryPanel(BasePanel):
         self._cases_table_holder.rowconfigure(0, weight=1)
         self._cases_table_holder.columnconfigure(0, weight=1)
         self._cases_tree = None
-        self._ensure_cases_treeview(["case_id", "event_count", "duration_days", "start_time", "end_time"])
+        self._ensure_cases_treeview(
+            ["case_id", "variant_name", "event_count", "duration_days", "start_time", "end_time"]
+        )
 
         self._result_tabs.add(cases_tab, text="Matched Cases")
 
@@ -359,7 +460,8 @@ class QueryPanel(BasePanel):
                 "Matched Cases",
                 "Total Cases (Denominator)",
                 "Percentage (%)",
-                "Mean Cycle Time (days)",
+                "Unique Variants",
+                "Mean Duration (days)",
                 "Rule",
             ),
             headings=(
@@ -367,10 +469,11 @@ class QueryPanel(BasePanel):
                 "Matched Cases",
                 "Denominator",
                 "Percentage (%)",
-                "Mean Cycle (days)",
+                "Variants",
+                "Mean Duration (days)",
                 "Rule Applied",
             ),
-            column_widths=(280, 110, 100, 110, 130, 360),
+            column_widths=(260, 100, 95, 105, 80, 125, 340),
         )
         suite_container.grid(row=1, column=0, sticky="nsew")
         self._suite_tree.bind("<<TreeviewSelect>>", self._on_suite_row_selected)
@@ -398,6 +501,7 @@ class QueryPanel(BasePanel):
         self.reset_view()
 
     def reset_view(self):
+        self._current_analyzer = None
         self._current_result = None
         self._suite_results = []
         self._filtered_cases_df = None
@@ -408,6 +512,7 @@ class QueryPanel(BasePanel):
         self._matched_count_var.set("-")
         self._denominator_var.set("-")
         self._percentage_var.set("-")
+        self._variants_count_var.set("-")
         self._mean_cycle_var.set("-")
         self._median_cycle_var.set("-")
         self._cases_hint_var.set("")
@@ -424,17 +529,50 @@ class QueryPanel(BasePanel):
     def _update_control_states(self):
         rule_code = self._label_to_rule.get(self._rule_label_var.get(), "all_cases")
 
-        needs_a = rule_code in ("contains", "endpoint", "repeated", "same_resource", "eventually_follows")
-        needs_b = rule_code == "eventually_follows"
+        needs_a = rule_code in (
+            "contains",
+            "not_contains",
+            "endpoint",
+            "repeated",
+            "same_resource",
+            "eventually_follows",
+            "activity_duration",
+        )
+        needs_b = rule_code in ("eventually_follows", "activity_duration")
         needs_pos = rule_code == "endpoint"
         needs_min = rule_code in ("repeated", "same_resource")
-        needs_lifecycle = rule_code in ("contains", "repeated", "same_resource", "eventually_follows")
+        needs_lifecycle = rule_code in (
+            "contains",
+            "not_contains",
+            "repeated",
+            "same_resource",
+            "eventually_follows",
+            "activity_duration",
+        )
+        needs_dates = rule_code == "date_range"
+        needs_dur_op = rule_code in ("activity_duration", "case_duration")
+        needs_pair_mode = rule_code == "activity_duration"
+
+        # ensure case_duration always uses a comparison operator instead of 'none'
+        if rule_code == "case_duration" and self._duration_op_var.get() == "none":
+            self._duration_op_var.set("<=")
+
+        needs_threshold = (
+            rule_code == "case_duration"
+            or (rule_code == "activity_duration" and self._duration_op_var.get() != "none")
+        )
 
         self._activity_a_combo.configure(state="normal" if needs_a else "disabled")
         self._activity_b_combo.configure(state="normal" if needs_b else "disabled")
         self._position_combo.configure(state="readonly" if needs_pos else "disabled")
         self._min_occ_spin.configure(state="normal" if needs_min else "disabled")
         self._lifecycle_combo.configure(state="normal" if needs_lifecycle else "disabled")
+        self._start_date_entry.configure(state="normal" if needs_dates else "disabled")
+        self._end_date_entry.configure(state="normal" if needs_dates else "disabled")
+        self._date_mode_combo.configure(state="readonly" if needs_dates else "disabled")
+        self._duration_op_combo.configure(state="readonly" if needs_dur_op else "disabled")
+        self._threshold_entry.configure(state="normal" if needs_threshold else "disabled")
+        self._pair_mode_combo.configure(state="readonly" if needs_pair_mode else "disabled")
 
     def _run_single_query(self, custom_title=None):
         if self._event_log is None:
@@ -444,6 +582,7 @@ class QueryPanel(BasePanel):
         rule_code = self._label_to_rule.get(self._rule_label_var.get(), "all_cases")
         try:
             min_occ = int(self._min_occ_var.get()) if self._min_occ_var.get() else 2
+            threshold_val = self._threshold_days_var.get().strip()
             analyzer = AnalysisPresetFactory.build_analyzer(
                 rule_type=rule_code,
                 activity_a=self._activity_a_var.get().strip(),
@@ -451,6 +590,12 @@ class QueryPanel(BasePanel):
                 position=self._position_var.get().strip(),
                 min_occurrences=min_occ,
                 lifecycle=self._lifecycle_var.get().strip() or "any",
+                start_date=self._start_date_var.get().strip(),
+                end_date=self._end_date_var.get().strip(),
+                date_mode=self._date_mode_var.get().strip(),
+                occurrence_mode=self._pair_mode_var.get().strip(),
+                threshold_operator=self._duration_op_var.get().strip(),
+                threshold_days=threshold_val if threshold_val else None,
                 custom_title=custom_title,
             )
         except Exception as error:
@@ -461,11 +606,16 @@ class QueryPanel(BasePanel):
 
         def task(report):
             report(f"Running analysis: {analyzer.get_title()}...")
-            return analyzer.run(event_log)
+            return analyzer, analyzer.run(event_log)
+
+        def on_done(payload):
+            used_analyzer, result = payload
+            self._current_analyzer = used_analyzer
+            self._display_single_result(result)
 
         self._app.run_background_task(
             task_function=task,
-            on_success=self._display_single_result,
+            on_success=on_done,
         )
 
     def _load_and_run_preset(self):
@@ -519,13 +669,13 @@ class QueryPanel(BasePanel):
             results = []
             for index, analyzer in enumerate(analyzers, start=1):
                 report(f"Running suite ({index}/{len(analyzers)}): {analyzer.get_title()}...")
-                results.append(analyzer.run(event_log))
+                results.append((analyzer, analyzer.run(event_log)))
             return results
 
-        def on_done(results):
-            self._suite_results = results
+        def on_done(paired_results):
+            self._suite_results = paired_results
             self._suite_tree.delete(*self._suite_tree.get_children())
-            for idx, result in enumerate(results):
+            for idx, (_analyzer, result) in enumerate(paired_results):
                 summary = result.to_summary_dict()
                 self._suite_tree.insert(
                     "",
@@ -536,15 +686,17 @@ class QueryPanel(BasePanel):
                         f"{summary['Matched Cases']:,}",
                         f"{summary['Total Cases (Denominator)']:,}",
                         f"{summary['Percentage (%)']:.4f}%",
-                        summary["Mean Cycle Time (days)"],
+                        f"{summary['Unique Variants']:,}",
+                        summary["Mean Duration (days)"],
                         summary["Rule"],
                     ),
                 )
-            if results:
-                self._display_single_result(results[0])
+            if paired_results:
+                self._current_analyzer, first_result = paired_results[0]
+                self._display_single_result(first_result)
                 self._result_tabs.select(2)
             self._app.set_status(
-                f"Completed all {len(results)} FBPM Chapter 11 analyses dynamically."
+                f"Completed all {len(paired_results)} FBPM Chapter 11 analyses dynamically."
             )
 
         self._app.run_background_task(task_function=task, on_success=on_done)
@@ -555,10 +707,10 @@ class QueryPanel(BasePanel):
             return
         index = int(selected[0])
         if 0 <= index < len(self._suite_results):
-            self._display_single_result(self._suite_results[index])
+            self._current_analyzer, result = self._suite_results[index]
+            self._display_single_result(result)
 
     def _on_result_tab_changed(self, _event):
-        # render evidence lazily only when user switches to tab index 1
         if self._result_tabs.index(self._result_tabs.select()) == 1 and self._evidence_dirty:
             self._render_evidence_page()
 
@@ -569,6 +721,7 @@ class QueryPanel(BasePanel):
         self._matched_count_var.set(f"{result.get_matched_case_count():,}")
         self._denominator_var.set(f"{result.get_total_case_count():,}")
         self._percentage_var.set(f"{result.get_percentage():.4f}%")
+        self._variants_count_var.set(f"{result.get_unique_variant_count():,}")
 
         mean_val = result.get_mean_cycle_time_days()
         median_val = result.get_median_cycle_time_days()
@@ -576,10 +729,12 @@ class QueryPanel(BasePanel):
         self._median_cycle_var.set(f"{median_val:.4f}" if median_val is not None else "N/A")
 
         notes_text = " | ".join(result.get_notes())
+        duration_label = result.get_duration_metric_label()
+        header_line = (
+            f"[{result.get_analysis_title()}]  ({duration_label})  Rule: {result.get_rule_description()}"
+        )
         self._rule_summary_var.set(
-            f"[{result.get_analysis_title()}]  Rule: {result.get_rule_description()}\n"
-            f"Audit Notes: {notes_text}" if notes_text else
-            f"[{result.get_analysis_title()}]  Rule: {result.get_rule_description()}"
+            f"{header_line}\nAudit Notes: {notes_text}" if notes_text else header_line
         )
 
         self._case_search_var.set("")
@@ -587,15 +742,70 @@ class QueryPanel(BasePanel):
         self._evidence_page = 0
         self._apply_matched_case_search()
 
-        # only render evidence immediately if the Evidence sub-tab is currently visible
         self._evidence_dirty = True
         if self._result_tabs.index(self._result_tabs.select()) == 1:
             self._render_evidence_page()
 
         self._app.set_status(
             f"Finished '{result.get_analysis_title()}': "
-            f"{result.get_matched_case_count():,} / {result.get_total_case_count():,} cases matched."
+            f"{result.get_matched_case_count():,} / {result.get_total_case_count():,} cases matched "
+            f"({result.get_unique_variant_count():,} unique variants)."
         )
+
+    def _build_current_sublog(self):
+        if self._event_log is None or self._current_result is None:
+            raise ValueError("Run a query first before creating or exporting a sublog.")
+        if self._current_analyzer is not None:
+            return self._current_analyzer.build_sublog(self._event_log, self._current_result)
+
+        override = self._current_result.get_sublog_override()
+        if override is not None:
+            return override
+        matched_df = self._current_result.get_matched_cases_ref()
+        return self._event_log.create_sublog_from_case_ids(
+            case_ids=matched_df["case_id"].tolist(),
+            label_suffix=self._current_result.get_analysis_title(),
+        )
+
+    def _activate_current_sublog(self):
+        try:
+            sublog = self._build_current_sublog()
+        except Exception as error:
+            messagebox.showinfo("Sublog Unavailable", str(error))
+            return
+        self._app.activate_sublog(sublog)
+
+    def _export_sublog_xes(self):
+        try:
+            sublog = self._build_current_sublog()
+        except Exception as error:
+            messagebox.showinfo("Sublog Unavailable", str(error))
+            return
+
+        output_path = filedialog.asksaveasfilename(
+            title="Export Filtered Sublog (.xes or .xes.gz)",
+            defaultextension=".xes.gz",
+            filetypes=[
+                ("Compressed XES (.xes.gz)", "*.xes.gz"),
+                ("Plain XES (.xes)", "*.xes"),
+            ],
+            initialfile="filtered_sublog.xes.gz",
+        )
+        if not output_path:
+            return
+
+        def task(report):
+            report("Exporting filtered sublog with PM4Py...")
+            return self._xes_exporter.export(sublog, output_path)
+
+        def on_saved(saved_path):
+            messagebox.showinfo(
+                "Sublog Exported",
+                f"Saved {sublog.get_total_cases():,} cases ({sublog.get_total_events():,} events) to:\n{saved_path}",
+            )
+            self._app.set_status(f"Exported sublog to {saved_path}")
+
+        self._app.run_background_task(task_function=task, on_success=on_saved)
 
     def _apply_matched_case_search(self):
         if self._current_result is None:
@@ -623,13 +833,18 @@ class QueryPanel(BasePanel):
         columns = (
             list(self._filtered_cases_df.columns)
             if not self._filtered_cases_df.empty
-            else ["case_id", "event_count", "duration_days", "start_time", "end_time"]
+            else ["case_id", "variant_name", "event_count", "duration_days", "start_time", "end_time"]
         )
-        display_columns = [col for col in columns if col != "duration_seconds"]
+        display_columns = [
+            col for col in columns
+            if col not in ("duration_seconds", "variant_trace")
+        ]
         self._ensure_cases_treeview(display_columns)
 
         formatters = {
             "duration_days": lambda value: f"{float(value):.4f}" if value != "" else "",
+            "activity_duration_days": lambda value: f"{float(value):.4f}" if value != "" else "",
+            "activity_duration_hours": lambda value: f"{float(value):.2f}" if value != "" else "",
             "event_count": lambda value: f"{int(value):,}" if value != "" else "",
         }
         page, total_pages, start_row, end_row, total = self.populate_treeview_page(
@@ -686,7 +901,6 @@ class QueryPanel(BasePanel):
             )
 
     def _ensure_cases_treeview(self, columns):
-        # reuse existing treeview when columns have not changed
         if self._cases_tree is not None and list(columns) == self._cases_columns:
             return
 
@@ -699,7 +913,7 @@ class QueryPanel(BasePanel):
             self._cases_table_holder,
             columns=columns,
             headings=headings,
-            column_widths=[160 for _ in columns],
+            column_widths=[155 for _ in columns],
         )
         container.grid(row=0, column=0, sticky="nsew")
         self._cases_tree.bind("<Double-1>", lambda _e: self._open_selected_case())
@@ -717,7 +931,7 @@ class QueryPanel(BasePanel):
             self._evidence_holder,
             columns=columns,
             headings=headings,
-            column_widths=[165 for _ in columns],
+            column_widths=[160 for _ in columns],
         )
         container.grid(row=0, column=0, sticky="nsew")
 
@@ -736,7 +950,11 @@ class QueryPanel(BasePanel):
             )
 
     def _export_summary_csv(self):
-        data_to_export = self._suite_results if self._suite_results else self._current_result
+        if self._suite_results:
+            data_to_export = [result for _analyzer, result in self._suite_results]
+        else:
+            data_to_export = self._current_result
+
         if not data_to_export:
             messagebox.showinfo("Nothing to Export", "Run an analysis before exporting.")
             return

@@ -1,6 +1,6 @@
 # encapsulated container for a loaded and prepared event log
 # stores the dataframe, column mapping, metadata, cached case durations,
-# and an O(1) slice index for instant case trace lookups
+# variant summaries, and an O(1) slice index for instant case trace lookups
 
 import os
 import numpy as np
@@ -41,8 +41,9 @@ class EventLogData:
             if self._lifecycle_column is not None
             else []
         )
-        self._case_durations_df = self._compute_case_durations()
         self._case_slice_index = self._build_case_slice_index()
+        self._case_durations_df = self._compute_case_durations()
+        self._variants_summary_df = self._compute_variant_columns()
         self._case_row_index = {
             case_id: idx
             for idx, case_id in enumerate(self._case_durations_df["case_id"].tolist())
@@ -52,6 +53,12 @@ class EventLogData:
     # getters
     def get_dataframe(self):
         return self._dataframe
+
+    def get_slim_dataframe(self):
+        """return only the 3 required columns (case, activity, timestamp) for fast PM4Py calls."""
+        return self._dataframe[
+            [self._case_column, self._activity_column, self._timestamp_column]
+        ].copy()
 
     def get_file_path(self):
         return self._file_path
@@ -105,6 +112,16 @@ class EventLogData:
     def get_unique_lifecycles(self):
         return list(self._unique_lifecycles)
 
+    def get_unique_variant_count(self):
+        return int(len(self._variants_summary_df))
+
+    def get_variants_summary_df(self):
+        return self._variants_summary_df.copy()
+
+    def get_variants_summary_ref(self):
+        """return read-only reference to precomputed variants summary."""
+        return self._variants_summary_df
+
     def get_case_durations(self):
         return self._case_durations_df.copy()
 
@@ -142,7 +159,23 @@ class EventLogData:
             "duration_days": float(row["duration_days"]),
             "duration_hours": float(row["duration_seconds"]) / 3600.0,
             "event_count": int(row["event_count"]),
+            "variant_name": str(row["variant_name"]),
+            "variant_trace": str(row["variant_trace"]),
         }
+
+    def get_longest_case(self):
+        """return metadata dictionary for the case with maximum cycle time."""
+        if self._case_durations_df.empty:
+            return None
+        row_idx = self._case_durations_df["duration_seconds"].idxmax()
+        return self._row_to_case_dict(self._case_durations_df.loc[row_idx])
+
+    def get_shortest_case(self):
+        """return metadata dictionary for the case with minimum cycle time."""
+        if self._case_durations_df.empty:
+            return None
+        row_idx = self._case_durations_df["duration_seconds"].idxmin()
+        return self._row_to_case_dict(self._case_durations_df.loc[row_idx])
 
     def create_case_subset(self, max_cases):
         """return a new EventLogData containing only the first N unique cases."""
@@ -153,15 +186,91 @@ class EventLogData:
         if max_cases >= len(all_case_ids):
             return self
 
-        selected_case_ids = set(all_case_ids[:max_cases])
+        return self.create_sublog_from_case_ids(
+            case_ids=all_case_ids[:max_cases],
+            label_suffix=f"subset: {max_cases} cases",
+        )
+
+    def create_sublog_from_case_ids(self, case_ids, label_suffix="filtered"):
+        """return a new EventLogData containing only events belonging to case_ids."""
+        selected_ids = set(str(case_id) for case_id in case_ids)
+        if not selected_ids:
+            raise ValueError("Cannot create sublog: zero cases matched the filter.")
+
         subset_df = self._dataframe[
-            self._dataframe[self._case_column].isin(selected_case_ids)
+            self._dataframe[self._case_column].isin(selected_ids)
         ].copy()
         subset_df = subset_df.reset_index(drop=True)
 
+        if subset_df.empty:
+            raise ValueError("Cannot create sublog: no events remain for selected cases.")
+
+        return self._clone_with_dataframe(subset_df, label_suffix)
+
+    def create_sublog_from_date_range(self, start_date=None, end_date=None, mode="events"):
+        """return a new EventLogData filtered by start_date and/or end_date."""
+        start_text = str(start_date).strip() if start_date is not None else ""
+        end_text = str(end_date).strip() if end_date is not None else ""
+
+        if not start_text and not end_text:
+            raise ValueError("Please provide at least a start date or an end date.")
+
+        normalized_mode = str(mode).strip().lower()
+        if normalized_mode not in ("events", "cases_starting", "cases_contained"):
+            raise ValueError(
+                "Date filter mode must be 'events', 'cases_starting', or 'cases_contained'."
+            )
+
+        start_ts = self._parse_utc_timestamp(start_text, is_end=False) if start_text else None
+        end_ts = self._parse_utc_timestamp(end_text, is_end=True) if end_text else None
+
+        if start_ts is not None and end_ts is not None and start_ts > end_ts:
+            raise ValueError("Start date cannot be later than end date.")
+
+        if normalized_mode == "events":
+            mask = pd.Series(True, index=self._dataframe.index)
+            if start_ts is not None:
+                mask = mask & (self._dataframe[self._timestamp_column] >= start_ts)
+            if end_ts is not None:
+                mask = mask & (self._dataframe[self._timestamp_column] <= end_ts)
+            filtered_df = self._dataframe[mask].copy().reset_index(drop=True)
+        else:
+            case_df = self._case_durations_df
+            mask = pd.Series(True, index=case_df.index)
+            if normalized_mode == "cases_starting":
+                if start_ts is not None:
+                    mask = mask & (case_df["start_time"] >= start_ts)
+                if end_ts is not None:
+                    mask = mask & (case_df["start_time"] <= end_ts)
+            else:
+                if start_ts is not None:
+                    mask = mask & (case_df["start_time"] >= start_ts)
+                if end_ts is not None:
+                    mask = mask & (case_df["end_time"] <= end_ts)
+
+            selected_ids = set(case_df.loc[mask, "case_id"].tolist())
+            if not selected_ids:
+                raise ValueError("No cases matched the specified date range.")
+            filtered_df = self._dataframe[
+                self._dataframe[self._case_column].isin(selected_ids)
+            ].copy().reset_index(drop=True)
+
+        if filtered_df.empty:
+            raise ValueError("No events matched the specified date range.")
+
+        range_parts = []
+        if start_text:
+            range_parts.append(f"from {start_text}")
+        if end_text:
+            range_parts.append(f"to {end_text}")
+        label_suffix = f"date {normalized_mode}: {' '.join(range_parts)}"
+        return self._clone_with_dataframe(filtered_df, label_suffix)
+
+    def _clone_with_dataframe(self, new_dataframe, label_suffix):
+        base_path = self._file_path or "event_log.xes"
         return EventLogData(
-            dataframe=subset_df,
-            file_path=f"{self._file_path} [subset: {max_cases} cases]",
+            dataframe=new_dataframe,
+            file_path=f"{base_path} [{label_suffix}]",
             case_column=self._case_column,
             activity_column=self._activity_column,
             timestamp_column=self._timestamp_column,
@@ -170,6 +279,39 @@ class EventLogData:
             order_column=self._order_column,
             dropped_row_count=self._dropped_row_count,
         )
+
+    @staticmethod
+    def _parse_utc_timestamp(date_text, is_end=False):
+        try:
+            parsed = pd.to_datetime(date_text, utc=True)
+        except Exception as error:
+            raise ValueError(f"Invalid date/timestamp '{date_text}': {error}") from error
+
+        if pd.isna(parsed):
+            raise ValueError(f"Invalid date/timestamp '{date_text}'.")
+
+        # if user enters a date-only value (e.g. 2021-06-30) as end_date, include the full day
+        is_date_only = (
+            len(date_text) <= 10
+            and ":" not in date_text
+            and "T" not in date_text.upper()
+        )
+        if is_end and is_date_only:
+            parsed = parsed + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
+        return parsed
+
+    @staticmethod
+    def _row_to_case_dict(row):
+        return {
+            "case_id": str(row["case_id"]),
+            "duration_days": float(row["duration_days"]),
+            "duration_seconds": float(row["duration_seconds"]),
+            "event_count": int(row["event_count"]),
+            "variant_name": str(row["variant_name"]),
+            "variant_trace": str(row["variant_trace"]),
+            "start_time": str(row["start_time"]),
+            "end_time": str(row["end_time"]),
+        }
 
     def _compute_unique_values(self, column_name):
         if self._dataframe.empty or column_name not in self._dataframe.columns:
@@ -199,7 +341,6 @@ class EventLogData:
         slice_index = {}
         for start_pos, end_pos in zip(starts.tolist(), ends.tolist()):
             case_key = str(case_values[start_pos])
-            # if a dataframe wasn't contiguous (rare manual input), keep full span safely
             if case_key not in slice_index:
                 slice_index[case_key] = (start_pos, end_pos)
             else:
@@ -218,6 +359,8 @@ class EventLogData:
                     "duration_seconds",
                     "duration_days",
                     "event_count",
+                    "variant_name",
+                    "variant_trace",
                 ]
             )
 
@@ -230,8 +373,77 @@ class EventLogData:
         case_summary = case_summary.reset_index().rename(
             columns={self._case_column: "case_id"}
         )
+        case_summary["case_id"] = case_summary["case_id"].astype(str)
 
         duration_delta = case_summary["end_time"] - case_summary["start_time"]
         case_summary["duration_seconds"] = duration_delta.dt.total_seconds()
         case_summary["duration_days"] = case_summary["duration_seconds"] / 86400.0
         return case_summary
+
+    def _compute_variant_columns(self):
+        """compute activity trace variants per case and rank them by descending frequency."""
+        if self._case_durations_df.empty:
+            return pd.DataFrame(
+                columns=[
+                    "variant_name",
+                    "case_count",
+                    "case_share_pct",
+                    "mean_duration_days",
+                    "variant_trace",
+                ]
+            )
+
+        activity_values = self._dataframe[self._activity_column].astype(str).tolist()
+        case_ids = self._case_durations_df["case_id"].tolist()
+
+        variant_traces = []
+        for case_id in case_ids:
+            bounds = self._case_slice_index.get(case_id)
+            if bounds is None:
+                variant_traces.append("")
+            else:
+                start_pos, end_pos = bounds
+                variant_traces.append(" -> ".join(activity_values[start_pos:end_pos]))
+
+        self._case_durations_df["variant_trace"] = variant_traces
+
+        total_cases = len(self._case_durations_df)
+        variant_stats = (
+            self._case_durations_df.groupby("variant_trace", sort=False)
+            .agg(
+                case_count=("case_id", "count"),
+                mean_duration_days=("duration_days", "mean"),
+            )
+            .reset_index()
+            .sort_values(
+                by=["case_count", "variant_trace"],
+                ascending=[False, True],
+            )
+            .reset_index(drop=True)
+        )
+
+        variant_stats["variant_name"] = [
+            f"Variant {idx + 1}" for idx in range(len(variant_stats))
+        ]
+        variant_stats["case_share_pct"] = (
+            (variant_stats["case_count"] / total_cases) * 100.0
+            if total_cases > 0
+            else 0.0
+        )
+
+        trace_to_name = dict(
+            zip(variant_stats["variant_trace"], variant_stats["variant_name"])
+        )
+        self._case_durations_df["variant_name"] = (
+            self._case_durations_df["variant_trace"].map(trace_to_name)
+        )
+
+        return variant_stats[
+            [
+                "variant_name",
+                "case_count",
+                "case_share_pct",
+                "mean_duration_days",
+                "variant_trace",
+            ]
+        ].reset_index(drop=True)

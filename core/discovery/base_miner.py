@@ -25,8 +25,10 @@ class BaseProcessMiner(ABC):
             raise ValueError("No event log loaded for process discovery.")
 
         import pm4py
+        from pm4py.util import constants as pm4py_constants
 
-        dataframe = event_log.get_dataframe()
+        pm4py_constants.SHOW_PROGRESS_BAR = False
+        dataframe = event_log.get_slim_dataframe()
         case_column = event_log.get_case_column()
         activity_column = event_log.get_activity_column()
         timestamp_column = event_log.get_timestamp_column()

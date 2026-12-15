@@ -1,19 +1,52 @@
 # evaluates correctness (soundness) and the four quality dimensions via pm4py built-ins
+# uses a slim 3-column dataframe converted once to a PM4Py EventLog for lower memory & higher speed
+# includes a configurable per-metric timeout so slow/unbounded nets report N/A instead of hanging
 
+from contextlib import contextmanager
+import signal
+import threading
 import warnings
 
 from models.discovery_result import QualityMetrics, SoundnessResult
+
+
+@contextmanager
+def _metric_timeout(timeout_seconds):
+    """raise TimeoutError if a single PM4Py metric call exceeds timeout_seconds."""
+    if (
+        timeout_seconds is None
+        or int(timeout_seconds) <= 0
+        or not hasattr(signal, "SIGALRM")
+        or threading.current_thread() is not threading.main_thread()
+    ):
+        yield
+        return
+
+    seconds = int(timeout_seconds)
+
+    def _on_alarm(_signum, _frame):
+        raise TimeoutError(f"Timed out after {seconds}s")
+
+    previous_handler = signal.getsignal(signal.SIGALRM)
+    signal.signal(signal.SIGALRM, _on_alarm)
+    signal.alarm(seconds)
+    try:
+        yield
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, previous_handler)
 
 
 class PetriNetEvaluator:
     """runs pm4py soundness and quality metric evaluations on a discovered petri net."""
 
     # methods
-    def check_soundness(self, discovery_result, status_callback=None):
+    def check_soundness(self, discovery_result, status_callback=None, timeout_seconds=45):
         """run pm4py.check_soundness and safely unpack boolean status and diagnostics."""
         import pm4py
 
-        self._report(status_callback, "Checking Petri net soundness with PM4Py...")
+        timeout_hint = f" (timeout {int(timeout_seconds)}s)" if timeout_seconds and int(timeout_seconds) > 0 else ""
+        self._report(status_callback, f"Checking Petri net soundness with PM4Py{timeout_hint}...")
         petri_net = discovery_result.get_petri_net()
         initial_marking = discovery_result.get_initial_marking()
         final_marking = discovery_result.get_final_marking()
@@ -21,11 +54,12 @@ class PetriNetEvaluator:
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                raw_result = pm4py.check_soundness(
-                    petri_net,
-                    initial_marking,
-                    final_marking,
-                )
+                with _metric_timeout(timeout_seconds):
+                    raw_result = pm4py.check_soundness(
+                        petri_net,
+                        initial_marking,
+                        final_marking,
+                    )
 
             # some pm4py versions return (bool, diagnostics_dict); unpack carefully
             if isinstance(raw_result, tuple):
@@ -54,14 +88,67 @@ class PetriNetEvaluator:
         discovery_result.set_soundness_result(soundness_result)
         return soundness_result
 
-    def evaluate_quality(self, event_log, discovery_result, status_callback=None):
-        """compute fitness, precision, generalization, and simplicity with pm4py defaults."""
+    def prepare_pm4py_event_log(self, slim_df, case_column, activity_column, timestamp_column):
+        """convert a slim 3-column DataFrame into a PM4Py EventLog once for repeated replay."""
         import pm4py
+        from pm4py.util import constants as pm4py_constants
 
-        dataframe = event_log.get_dataframe()
-        case_column = event_log.get_case_column()
-        activity_column = event_log.get_activity_column()
-        timestamp_column = event_log.get_timestamp_column()
+        pm4py_constants.SHOW_PROGRESS_BAR = False
+        try:
+            return pm4py.convert_to_event_log(
+                slim_df,
+                case_id_key=case_column,
+            )
+        except Exception:
+            return slim_df
+
+    def evaluate_quality(
+        self,
+        event_log,
+        discovery_result,
+        status_callback=None,
+        timeout_seconds=45,
+    ):
+        """compute fitness, precision, generalization, and simplicity with pm4py defaults."""
+        slim_df = event_log.get_slim_dataframe()
+        return self.evaluate_quality_on_slim_df(
+            slim_df=slim_df,
+            case_column=event_log.get_case_column(),
+            activity_column=event_log.get_activity_column(),
+            timestamp_column=event_log.get_timestamp_column(),
+            discovery_result=discovery_result,
+            status_callback=status_callback,
+            timeout_seconds=timeout_seconds,
+        )
+
+    def evaluate_quality_on_slim_df(
+        self,
+        slim_df,
+        case_column,
+        activity_column,
+        timestamp_column,
+        discovery_result,
+        status_callback=None,
+        pm4py_event_log=None,
+        timeout_seconds=45,
+    ):
+        """evaluate quality metrics using a slim DataFrame or pre-converted PM4Py EventLog."""
+        import pm4py
+        from pm4py.util import constants as pm4py_constants
+
+        pm4py_constants.SHOW_PROGRESS_BAR = False
+        timeout_hint = f" (timeout {int(timeout_seconds)}s)" if timeout_seconds and int(timeout_seconds) > 0 else ""
+
+        if pm4py_event_log is None:
+            self._report(status_callback, "Preparing compact EventLog for replay...")
+            eval_log = self.prepare_pm4py_event_log(
+                slim_df=slim_df,
+                case_column=case_column,
+                activity_column=activity_column,
+                timestamp_column=timestamp_column,
+            )
+        else:
+            eval_log = pm4py_event_log
 
         petri_net = discovery_result.get_petri_net()
         initial_marking = discovery_result.get_initial_marking()
@@ -75,17 +162,18 @@ class PetriNetEvaluator:
         errors = {}
 
         # 1. fitness (token-based replay -> log_fitness)
-        self._report(status_callback, "Evaluating fitness (token-based replay)...")
+        self._report(status_callback, f"Evaluating fitness (token-based replay){timeout_hint}...")
         try:
-            fitness_output = pm4py.fitness_token_based_replay(
-                dataframe,
-                petri_net,
-                initial_marking,
-                final_marking,
-                activity_key=activity_column,
-                timestamp_key=timestamp_column,
-                case_id_key=case_column,
-            )
+            with _metric_timeout(timeout_seconds):
+                fitness_output = pm4py.fitness_token_based_replay(
+                    eval_log,
+                    petri_net,
+                    initial_marking,
+                    final_marking,
+                    activity_key=activity_column,
+                    timestamp_key=timestamp_column,
+                    case_id_key=case_column,
+                )
             if isinstance(fitness_output, dict) and "log_fitness" in fitness_output:
                 fitness_value = float(fitness_output["log_fitness"])
                 fitness_details = dict(fitness_output)
@@ -95,45 +183,48 @@ class PetriNetEvaluator:
             errors["fitness"] = str(error)
 
         # 2. precision (token-based replay)
-        self._report(status_callback, "Evaluating precision (token-based replay)...")
+        self._report(status_callback, f"Evaluating precision (token-based replay){timeout_hint}...")
         try:
-            precision_output = pm4py.precision_token_based_replay(
-                dataframe,
-                petri_net,
-                initial_marking,
-                final_marking,
-                activity_key=activity_column,
-                timestamp_key=timestamp_column,
-                case_id_key=case_column,
-            )
+            with _metric_timeout(timeout_seconds):
+                precision_output = pm4py.precision_token_based_replay(
+                    eval_log,
+                    petri_net,
+                    initial_marking,
+                    final_marking,
+                    activity_key=activity_column,
+                    timestamp_key=timestamp_column,
+                    case_id_key=case_column,
+                )
             precision_value = float(precision_output)
         except Exception as error:
             errors["precision"] = str(error)
 
         # 3. generalization (tbr)
-        self._report(status_callback, "Evaluating generalization (TBR)...")
+        self._report(status_callback, f"Evaluating generalization (TBR){timeout_hint}...")
         try:
-            generalization_output = pm4py.generalization_tbr(
-                dataframe,
-                petri_net,
-                initial_marking,
-                final_marking,
-                activity_key=activity_column,
-                timestamp_key=timestamp_column,
-                case_id_key=case_column,
-            )
+            with _metric_timeout(timeout_seconds):
+                generalization_output = pm4py.generalization_tbr(
+                    eval_log,
+                    petri_net,
+                    initial_marking,
+                    final_marking,
+                    activity_key=activity_column,
+                    timestamp_key=timestamp_column,
+                    case_id_key=case_column,
+                )
             generalization_value = float(generalization_output)
         except Exception as error:
             errors["generalization"] = str(error)
 
         # 4. simplicity
-        self._report(status_callback, "Evaluating simplicity...")
+        self._report(status_callback, f"Evaluating simplicity{timeout_hint}...")
         try:
-            simplicity_output = pm4py.simplicity_petri_net(
-                petri_net,
-                initial_marking,
-                final_marking,
-            )
+            with _metric_timeout(timeout_seconds):
+                simplicity_output = pm4py.simplicity_petri_net(
+                    petri_net,
+                    initial_marking,
+                    final_marking,
+                )
             simplicity_value = float(simplicity_output)
         except Exception as error:
             errors["simplicity"] = str(error)

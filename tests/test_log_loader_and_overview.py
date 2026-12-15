@@ -1,11 +1,11 @@
-# unit tests for EventLogLoader, LogOverviewCalculator, CaseExplorerService, and CSV exporters
+# unit tests for EventLogLoader, LogOverviewCalculator, CaseExplorerService, variants, and exporters
 
 import pandas as pd
 import pytest
 
 from core.analyzers.all_cases_analyzer import AllCasesAnalyzer
 from core.case_explorer import CaseExplorerService
-from core.exporter import CaseListCsvExporter, SummaryCsvExporter
+from core.exporter import CaseListCsvExporter, SummaryCsvExporter, XesSublogExporter
 from core.log_loader import EventLogLoader
 from core.log_overview import LogOverviewCalculator
 from tests.synthetic_log_builder import SyntheticLogBuilder
@@ -37,6 +37,38 @@ def test_load_plain_and_gzipped_xes_round_trip(tmp_path):
     assert summary["mean_cycle_time_days"] == pytest.approx(1.5, rel=1e-4)
     assert summary["has_lifecycle"] is True
     assert summary["has_resource"] is True
+    assert summary["unique_variants"] == 1
+    assert summary["longest_case"]["case_id"] == "C2"
+    assert summary["shortest_case"]["case_id"] == "C1"
+
+
+def test_variants_ranking_and_extremes():
+    builder = SyntheticLogBuilder()
+    # Two cases share Start -> End, one case has Start -> Check -> End (longest)
+    builder.add_event("C1", "Start", "2026-01-01 08:00:00+00:00")
+    builder.add_event("C1", "End", "2026-01-01 14:00:00+00:00")
+    builder.add_event("C2", "Start", "2026-01-02 08:00:00+00:00")
+    builder.add_event("C2", "End", "2026-01-03 08:00:00+00:00")
+    builder.add_event("C3", "Start", "2026-01-04 08:00:00+00:00")
+    builder.add_event("C3", "Check", "2026-01-05 08:00:00+00:00")
+    builder.add_event("C3", "End", "2026-01-08 08:00:00+00:00")
+
+    event_log = builder.build_event_log()
+    variants_df = event_log.get_variants_summary_df()
+
+    assert event_log.get_unique_variant_count() == 2
+    assert variants_df.loc[0, "variant_name"] == "Variant 1"
+    assert int(variants_df.loc[0, "case_count"]) == 2
+    assert variants_df.loc[0, "variant_trace"] == "Start -> End"
+    assert variants_df.loc[1, "variant_name"] == "Variant 2"
+    assert int(variants_df.loc[1, "case_count"]) == 1
+
+    longest = event_log.get_longest_case()
+    shortest = event_log.get_shortest_case()
+    assert longest["case_id"] == "C3"
+    assert longest["variant_name"] == "Variant 2"
+    assert shortest["case_id"] == "C1"
+    assert shortest["variant_name"] == "Variant 1"
 
 
 def test_missing_required_column_raises_clear_error():
@@ -61,10 +93,11 @@ def test_timestamp_ties_preserve_original_file_order():
     assert trace["activity"].tolist() == ["First_Event", "Second_Event", "Third_Event"]
 
 
-def test_csv_exporters_write_valid_files(tmp_path):
+def test_csv_and_xes_sublog_exporters_write_valid_files(tmp_path):
     builder = SyntheticLogBuilder()
     builder.add_event("C1", "A", "2026-01-01 00:00:00+00:00")
     builder.add_event("C1", "B", "2026-01-02 00:00:00+00:00")
+    builder.add_event("C2", "A", "2026-01-03 00:00:00+00:00")
     event_log = builder.build_event_log()
 
     result = AllCasesAnalyzer().run(event_log)
@@ -76,5 +109,20 @@ def test_csv_exporters_write_valid_files(tmp_path):
 
     summary_df = pd.read_csv(summary_csv)
     cases_df = pd.read_csv(cases_csv)
-    assert int(summary_df.loc[0, "Matched Cases"]) == 1
-    assert cases_df.loc[0, "case_id"] == "C1"
+    assert int(summary_df.loc[0, "Matched Cases"]) == 2
+    assert int(summary_df.loc[0, "Unique Variants"]) == 2
+    assert set(cases_df["case_id"]) == {"C1", "C2"}
+
+    # export filtered sublog to both .xes and .xes.gz and reload
+    sublog = event_log.create_sublog_from_case_ids(["C1"], label_suffix="only_c1")
+    sub_xes = str(tmp_path / "sub.xes")
+    sub_gz = str(tmp_path / "sub.xes.gz")
+    XesSublogExporter().export(sublog, sub_xes)
+    XesSublogExporter().export(sublog, sub_gz)
+
+    reloaded_xes = EventLogLoader().load_from_file(sub_xes)
+    reloaded_gz = EventLogLoader().load_from_file(sub_gz)
+    assert reloaded_xes.get_total_cases() == 1
+    assert reloaded_xes.get_total_events() == 2
+    assert reloaded_gz.get_total_cases() == 1
+    assert reloaded_gz.get_total_events() == 2

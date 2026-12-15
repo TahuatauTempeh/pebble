@@ -10,6 +10,13 @@ from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageTk
 
 from core.discovery.alpha_miner import AlphaProcessMiner
+from core.discovery.discovery_worker import (
+    run_compare_all_job,
+    run_discovery_job,
+    run_evaluation_job,
+    run_render_job,
+)
+from core.discovery.heuristics_miner import HeuristicsProcessMiner
 from core.discovery.inductive_miner import InductiveProcessMiner
 from core.discovery.model_evaluator import PetriNetEvaluator
 from core.discovery.petri_net_renderer import PetriNetRendererFactory
@@ -29,6 +36,8 @@ class DiscoveryPanel(BasePanel):
 
         self._current_discovery = None
         self._evaluated_log = None
+        self._comparison_results = []
+        self._comparison_payloads = []
         self._pil_image = None
         self._tk_photo = None
         self._zoom_level = 1.0
@@ -40,15 +49,17 @@ class DiscoveryPanel(BasePanel):
 
         # controls variables
         self._algorithm_var = tk.StringVar(value="Alpha Miner")
+        self._param_label_var = tk.StringVar(value="Parameter (N/A):")
         self._noise_threshold_var = tk.StringVar(value="0.0")
         self._scope_var = tk.StringVar(value="Full Event Log")
         self._subset_size_var = tk.StringVar(value="200")
+        self._timeout_var = tk.StringVar(value="45")
         self._renderer_var = tk.StringVar(value="Auto")
         self._layout_dir_var = tk.StringVar(value="Left-to-Right (LR)")
 
         # metadata and metric variables
         self._meta_var = tk.StringVar(
-            value="Load an XES event log, pick Alpha Miner or Inductive Miner, and click 'Run Discovery'."
+            value="Load an XES event log, pick Alpha / Heuristics / Inductive Miner, and click 'Run Discovery'."
         )
         self._soundness_var = tk.StringVar(value="-")
         self._fitness_var = tk.StringVar(value="-")
@@ -84,14 +95,16 @@ class DiscoveryPanel(BasePanel):
         self._algo_combo = ttk.Combobox(
             top_controls,
             textvariable=self._algorithm_var,
-            values=["Alpha Miner", "Inductive Miner"],
+            values=["Alpha Miner", "Heuristics Miner", "Inductive Miner"],
             state="readonly",
             width=18,
         )
         self._algo_combo.pack(side="left", padx=(0, 12))
         self._algo_combo.bind("<<ComboboxSelected>>", lambda _e: self._sync_control_states())
 
-        ttk.Label(top_controls, text="Noise Threshold:", style="CardText.TLabel").pack(side="left", padx=(0, 6))
+        ttk.Label(top_controls, textvariable=self._param_label_var, style="CardText.TLabel").pack(
+            side="left", padx=(0, 6)
+        )
         self._noise_entry = ttk.Entry(
             top_controls,
             textvariable=self._noise_threshold_var,
@@ -134,8 +147,15 @@ class DiscoveryPanel(BasePanel):
             state="readonly",
             width=18,
         )
-        layout_combo.pack(side="left")
+        layout_combo.pack(side="left", padx=(0, 12))
         layout_combo.bind("<<ComboboxSelected>>", lambda _e: self._rerender_current_model())
+
+        ttk.Label(top_controls, text="Timeout (s):", style="CardText.TLabel").pack(side="left", padx=(0, 4))
+        ttk.Entry(
+            top_controls,
+            textvariable=self._timeout_var,
+            width=6,
+        ).pack(side="left")
 
         btn_bar = ttk.Frame(control_card, style="Card.TFrame")
         btn_bar.pack(fill="x")
@@ -151,6 +171,12 @@ class DiscoveryPanel(BasePanel):
             text="2. Evaluate Soundness & Quality",
             style="Primary.TButton",
             command=self._run_evaluation,
+        ).pack(side="left", padx=(0, 8))
+        ttk.Button(
+            btn_bar,
+            text="Compare All 3 Miners",
+            style="Primary.TButton",
+            command=self._run_compare_all_miners,
         ).pack(side="left", padx=(0, 14))
         ttk.Button(
             btn_bar,
@@ -262,13 +288,10 @@ class DiscoveryPanel(BasePanel):
         self._diagnostics_text.grid(row=0, column=0, sticky="nsew")
         self._diagnostics_text.configure(state="disabled")
 
-        # right panel: interactive petri net canvas with zoom/fit controls
-        viewer_card = ttk.Labelframe(
-            paned,
-            text="Petri Net Visualization (Places, Transitions, Arcs & Markings)",
-            style="Card.TLabelframe",
-            padding=8,
-        )
+        # right panel: notebook with Petri Net Visualization and Miner Comparison Table
+        self._right_tabs = ttk.Notebook(paned)
+
+        viewer_card = ttk.Frame(self._right_tabs, padding=8)
         viewer_card.rowconfigure(1, weight=1)
         viewer_card.columnconfigure(0, weight=1)
 
@@ -336,8 +359,53 @@ class DiscoveryPanel(BasePanel):
         except tk.TclError:
             pass
 
+        self._right_tabs.add(viewer_card, text="Petri Net Visualization")
+
+        # sub-tab 2: side-by-side comparison across Alpha, Heuristics, Inductive
+        compare_tab = ttk.Frame(self._right_tabs, padding=8)
+        compare_tab.rowconfigure(1, weight=1)
+        compare_tab.columnconfigure(0, weight=1)
+        ttk.Label(
+            compare_tab,
+            text="Click any miner row below to inspect its Petri net, soundness diagnostics, and quality details.",
+        ).grid(row=0, column=0, sticky="w", pady=(0, 6))
+
+        compare_container, self._compare_tree = self.create_scrollable_treeview(
+            compare_tab,
+            columns=(
+                "algorithm",
+                "parameters",
+                "discovery_s",
+                "places",
+                "transitions",
+                "arcs",
+                "soundness",
+                "fitness",
+                "precision",
+                "generalization",
+                "simplicity",
+            ),
+            headings=(
+                "Algorithm",
+                "Parameters",
+                "Time (s)",
+                "Places",
+                "Trans.",
+                "Arcs",
+                "Soundness",
+                "Fitness",
+                "Precision",
+                "Generalization",
+                "Simplicity",
+            ),
+            column_widths=(130, 175, 70, 60, 60, 55, 85, 90, 90, 100, 90),
+        )
+        compare_container.grid(row=1, column=0, sticky="nsew")
+        self._compare_tree.bind("<<TreeviewSelect>>", self._on_compare_row_selected)
+        self._right_tabs.add(compare_tab, text="Miner Comparison Table")
+
         paned.add(eval_panel, weight=1)
-        paned.add(viewer_card, weight=3)
+        paned.add(self._right_tabs, weight=3)
 
         self._sync_control_states()
 
@@ -349,15 +417,19 @@ class DiscoveryPanel(BasePanel):
         self._cancel_zoom_jobs()
         self._current_discovery = None
         self._evaluated_log = None
+        self._comparison_results = []
+        self._cleanup_comparison_images()
+        self._comparison_payloads = []
         self._pil_image = None
         self._tk_photo = None
         self._zoom_level = 1.0
         self._zoom_label_var.set("100%")
         self._canvas.delete("all")
+        self._compare_tree.delete(*self._compare_tree.get_children())
         self._cleanup_temp_image()
 
         self._meta_var.set(
-            "Select Alpha Miner or Inductive Miner and click '1. Run Discovery'."
+            "Select Alpha, Heuristics, or Inductive Miner and click '1. Run Discovery' (or 'Compare All 3 Miners')."
         )
         self._clear_evaluation_display()
 
@@ -371,27 +443,64 @@ class DiscoveryPanel(BasePanel):
         self._set_diagnostics_text("")
 
     def _sync_control_states(self):
-        is_inductive = self._algorithm_var.get() == "Inductive Miner"
+        algorithm = self._algorithm_var.get()
         is_subset = self._scope_var.get() == "Case Subset (First N)"
-        self._noise_entry.configure(state="normal" if is_inductive else "disabled")
+
+        if algorithm == "Inductive Miner":
+            self._param_label_var.set("Noise Threshold:")
+            if self._noise_threshold_var.get().strip() == "0.5":
+                self._noise_threshold_var.set("0.0")
+            self._noise_entry.configure(state="normal")
+        elif algorithm == "Heuristics Miner":
+            self._param_label_var.set("Dep. Threshold:")
+            if self._noise_threshold_var.get().strip() == "0.0":
+                self._noise_threshold_var.set("0.5")
+            self._noise_entry.configure(state="normal")
+        else:
+            self._param_label_var.set("Parameter (N/A):")
+            self._noise_entry.configure(state="disabled")
+
         self._subset_entry.configure(state="normal" if is_subset else "disabled")
 
     def _build_selected_miner(self):
         algorithm = self._algorithm_var.get()
         if algorithm == "Alpha Miner":
             return AlphaProcessMiner()
+        if algorithm == "Heuristics Miner":
+            dep_value = float(self._noise_threshold_var.get().strip())
+            return HeuristicsProcessMiner(dependency_threshold=dep_value)
 
         noise_value = float(self._noise_threshold_var.get().strip())
         return InductiveProcessMiner(noise_threshold=noise_value)
 
-    def _build_selected_renderer(self):
+    def _parse_timeout_seconds(self):
+        raw_text = self._timeout_var.get().strip()
+        if not raw_text:
+            return 0
+        try:
+            seconds = int(raw_text)
+        except ValueError as error:
+            raise ValueError("Timeout (s) must be a whole number (0 disables timeout).") from error
+        if seconds < 0:
+            raise ValueError("Timeout (s) cannot be negative (use 0 to disable).")
+        return seconds
+
+    def _get_renderer_pref(self):
         selection = self._renderer_var.get()
-        rankdir = "TB" if "TB" in self._layout_dir_var.get() else "LR"
         if selection == "PM4Py Graphviz":
-            return PetriNetRendererFactory.create_renderer("graphviz", rankdir=rankdir)
+            return "graphviz"
         if selection in ("Built-in Layered", "Built-in Matplotlib"):
-            return PetriNetRendererFactory.create_renderer("matplotlib", rankdir=rankdir)
-        return PetriNetRendererFactory.create_renderer("auto", rankdir=rankdir)
+            return "matplotlib"
+        return "auto"
+
+    def _get_rankdir(self):
+        return "TB" if "TB" in self._layout_dir_var.get() else "LR"
+
+    def _build_selected_renderer(self):
+        return PetriNetRendererFactory.create_renderer(
+            self._get_renderer_pref(),
+            rankdir=self._get_rankdir(),
+        )
 
     def _rerender_current_model(self):
         """re-render the already discovered Petri net when layout direction changes."""
@@ -399,14 +508,6 @@ class DiscoveryPanel(BasePanel):
             return
 
         discovery_result = self._current_discovery
-        renderer = self._build_selected_renderer()
-
-        def task(report):
-            report(f"Re-rendering Petri net with {renderer.get_renderer_name()}...")
-            file_descriptor, temp_png = tempfile.mkstemp(suffix=".png")
-            os.close(file_descriptor)
-            renderer.render_to_file(discovery_result, temp_png, dpi=120)
-            return temp_png, renderer.get_renderer_name()
 
         def on_success(payload):
             png_path, renderer_name = payload
@@ -416,7 +517,16 @@ class DiscoveryPanel(BasePanel):
             self._fit_image_to_canvas()
             self._app.set_status(f"Re-rendered diagram using {renderer_name}.")
 
-        self._app.run_background_task(task_function=task, on_success=on_success)
+        self._app.run_process_task(
+            worker_fn=run_render_job,
+            args=(
+                discovery_result,
+                self._get_renderer_pref(),
+                self._get_rankdir(),
+                120,
+            ),
+            on_success=on_success,
+        )
 
     def _resolve_target_log(self):
         if self._scope_var.get() == "Case Subset (First N)":
@@ -431,8 +541,12 @@ class DiscoveryPanel(BasePanel):
 
         try:
             miner = self._build_selected_miner()
-            renderer = self._build_selected_renderer()
             target_log = self._resolve_target_log()
+            param_value = (
+                float(self._noise_threshold_var.get().strip())
+                if miner.get_name() in ("Heuristics Miner", "Inductive Miner")
+                else 0.0
+            )
         except Exception as error:
             messagebox.showerror("Invalid Configuration", str(error))
             return
@@ -441,39 +555,19 @@ class DiscoveryPanel(BasePanel):
         self.reset_view()
         self._meta_var.set(f"Running {miner.get_name()} on {target_log.get_file_name()}...")
 
-        def task(report):
-            report(f"Discovering Petri net with {miner.get_name()}...")
-            discovery_result = miner.discover(target_log)
-
-            report(f"Rendering Petri net using {renderer.get_renderer_name()}...")
-            file_descriptor, temp_png = tempfile.mkstemp(suffix=".png")
-            os.close(file_descriptor)
-            renderer.render_to_file(discovery_result, temp_png, dpi=120)
-            return discovery_result, target_log, temp_png, renderer.get_renderer_name()
+        slim_df = target_log.get_slim_dataframe()
+        case_col = target_log.get_case_column()
+        activity_col = target_log.get_activity_column()
+        timestamp_col = target_log.get_timestamp_column()
+        dataset_label = target_log.get_file_name()
 
         def on_success(payload):
-            discovery_result, used_log, png_path, renderer_name = payload
-            self._current_discovery = discovery_result
-            self._evaluated_log = used_log
-            self._temp_image_path = png_path
-
-            self._meta_var.set(
-                f"Algorithm: {discovery_result.get_algorithm_name()}   |   "
-                f"Parameters: {discovery_result.get_parameters()}   |   "
-                f"Dataset: {discovery_result.get_dataset_label()}\n"
-                f"Evaluated: {discovery_result.get_evaluated_cases():,} cases, "
-                f"{discovery_result.get_evaluated_events():,} events   |   "
-                f"Discovery Time: {discovery_result.get_discovery_seconds():.4f} s   |   "
-                f"PM4Py: {discovery_result.get_pm4py_version()}\n"
-                f"Petri Net Structure: {discovery_result.get_place_count()} places, "
-                f"{discovery_result.get_transition_count()} transitions "
-                f"({discovery_result.get_visible_transition_count()} visible, "
-                f"{discovery_result.get_silent_transition_count()} silent), "
-                f"{discovery_result.get_arc_count()} arcs   |   Renderer: {renderer_name}"
-            )
-
-            self._pil_image = Image.open(png_path).copy()
-            self._fit_image_to_canvas()
+            discovery_result, png_path, renderer_name = payload
+            self._comparison_results = []
+            self._comparison_payloads = []
+            self._compare_tree.delete(*self._compare_tree.get_children())
+            self._display_discovery_model(discovery_result, target_log, png_path, renderer_name)
+            self._right_tabs.select(0)
             self._set_diagnostics_text(
                 "Discovery complete. Click '2. Evaluate Soundness & Quality' to run "
                 "pm4py.check_soundness and the four quality dimensions."
@@ -488,10 +582,188 @@ class DiscoveryPanel(BasePanel):
             self._meta_var.set(f"Discovery failed: {error}")
             messagebox.showerror("Discovery Failed", f"Process discovery failed:\n{error}")
 
-        self._app.run_background_task(
-            task_function=task,
+        def on_cancelled():
+            self.reset_view()
+            self._meta_var.set("Process discovery was cancelled.")
+
+        self._app.run_process_task(
+            worker_fn=run_discovery_job,
+            args=(
+                slim_df,
+                case_col,
+                activity_col,
+                timestamp_col,
+                dataset_label,
+                miner.get_name(),
+                param_value,
+                self._get_renderer_pref(),
+                self._get_rankdir(),
+            ),
             on_success=on_success,
             on_error=on_error,
+            on_cancelled=on_cancelled,
+        )
+
+    def _display_discovery_model(self, discovery_result, used_log, png_path, renderer_name):
+        # do not delete cached comparison images when switching rows
+        cached_paths = {entry[4] for entry in self._comparison_payloads if entry[4]}
+        if self._temp_image_path and self._temp_image_path not in cached_paths:
+            self._cleanup_temp_image()
+
+        self._current_discovery = discovery_result
+        self._evaluated_log = used_log
+        self._temp_image_path = png_path
+
+        self._meta_var.set(
+            f"Algorithm: {discovery_result.get_algorithm_name()}   |   "
+            f"Parameters: {discovery_result.get_parameters()}   |   "
+            f"Dataset: {discovery_result.get_dataset_label()}\n"
+            f"Evaluated: {discovery_result.get_evaluated_cases():,} cases, "
+            f"{discovery_result.get_evaluated_events():,} events   |   "
+            f"Discovery Time: {discovery_result.get_discovery_seconds():.4f} s   |   "
+            f"PM4Py: {discovery_result.get_pm4py_version()}\n"
+            f"Petri Net Structure: {discovery_result.get_place_count()} places, "
+            f"{discovery_result.get_transition_count()} transitions "
+            f"({discovery_result.get_visible_transition_count()} visible, "
+            f"{discovery_result.get_silent_transition_count()} silent), "
+            f"{discovery_result.get_arc_count()} arcs   |   Renderer: {renderer_name}"
+        )
+
+        self._pil_image = Image.open(png_path).copy()
+        self._fit_image_to_canvas()
+
+    def _run_compare_all_miners(self):
+        if self._event_log is None:
+            messagebox.showwarning("No Dataset", "Please open an XES event log first.")
+            return
+
+        try:
+            target_log = self._resolve_target_log()
+            timeout_seconds = self._parse_timeout_seconds()
+            dep_val = 0.5
+            noise_val = 0.0
+            if self._algorithm_var.get() == "Heuristics Miner":
+                dep_val = float(self._noise_threshold_var.get().strip())
+            elif self._algorithm_var.get() == "Inductive Miner":
+                noise_val = float(self._noise_threshold_var.get().strip())
+            # validate parameters upfront
+            HeuristicsProcessMiner(dependency_threshold=dep_val)
+            InductiveProcessMiner(noise_threshold=noise_val)
+        except Exception as error:
+            messagebox.showerror("Invalid Configuration", str(error))
+            return
+
+        self.reset_view()
+        self._meta_var.set(f"Comparing Alpha, Heuristics, and Inductive Miners on {target_log.get_file_name()}...")
+
+        slim_df = target_log.get_slim_dataframe()
+        case_col = target_log.get_case_column()
+        activity_col = target_log.get_activity_column()
+        timestamp_col = target_log.get_timestamp_column()
+        dataset_label = target_log.get_file_name()
+
+        def on_success(payload):
+            comparison_entries, first_png, renderer_name = payload
+            self._comparison_results = [entry[0] for entry in comparison_entries]
+            self._comparison_payloads = [
+                [
+                    entry[0],
+                    target_log,
+                    entry[1],
+                    entry[2],
+                    first_png if idx == 0 else None,
+                    renderer_name,
+                ]
+                for idx, entry in enumerate(comparison_entries)
+            ]
+
+            self._compare_tree.delete(*self._compare_tree.get_children())
+            for idx, (disc_res, soundness, metrics) in enumerate(comparison_entries):
+                self._compare_tree.insert(
+                    "",
+                    tk.END,
+                    iid=str(idx),
+                    values=(
+                        disc_res.get_algorithm_name(),
+                        str(disc_res.get_parameters()),
+                        f"{disc_res.get_discovery_seconds():.4f}",
+                        disc_res.get_place_count(),
+                        disc_res.get_transition_count(),
+                        disc_res.get_arc_count(),
+                        soundness.get_status_label(),
+                        metrics.format_metric("fitness"),
+                        metrics.format_metric("precision"),
+                        metrics.format_metric("generalization"),
+                        metrics.format_metric("simplicity"),
+                    ),
+                )
+
+            if self._comparison_payloads:
+                first_res, first_log, first_sound, first_metrics, cached_png, r_name = self._comparison_payloads[0]
+                self._display_discovery_model(first_res, first_log, cached_png, r_name)
+                self._display_evaluation_results(first_res, first_sound, first_metrics)
+                self._right_tabs.select(1)
+
+            self._app.set_status(
+                f"Completed comparison of all 3 miners on {target_log.get_total_cases():,} cases."
+            )
+
+        def on_error(error):
+            self.reset_view()
+            self._meta_var.set(f"Model comparison failed: {error}")
+            messagebox.showerror("Comparison Failed", f"Model comparison failed:\n{error}")
+
+        def on_cancelled():
+            self.reset_view()
+            self._meta_var.set("Model comparison was cancelled.")
+
+        self._app.run_process_task(
+            worker_fn=run_compare_all_job,
+            args=(
+                slim_df,
+                case_col,
+                activity_col,
+                timestamp_col,
+                dataset_label,
+                dep_val,
+                noise_val,
+                self._get_renderer_pref(),
+                self._get_rankdir(),
+                timeout_seconds,
+            ),
+            on_success=on_success,
+            on_error=on_error,
+            on_cancelled=on_cancelled,
+        )
+
+    def _on_compare_row_selected(self, _event):
+        selected = self._compare_tree.selection()
+        if not selected or not self._comparison_payloads:
+            return
+        index = int(selected[0])
+        if not (0 <= index < len(self._comparison_payloads)):
+            return
+
+        payload_entry = self._comparison_payloads[index]
+        disc_res, used_log, soundness, metrics, png_path, renderer_name = payload_entry
+        self._display_evaluation_results(disc_res, soundness, metrics)
+
+        if png_path and os.path.exists(png_path):
+            self._display_discovery_model(disc_res, used_log, png_path, renderer_name)
+            return
+
+        # lazy render in child process when this row is viewed for the first time
+        def on_rendered(render_payload):
+            new_png, new_renderer = render_payload
+            payload_entry[4] = new_png
+            payload_entry[5] = new_renderer
+            self._display_discovery_model(disc_res, used_log, new_png, new_renderer)
+            self._app.set_status(f"Loaded {disc_res.get_algorithm_name()} diagram.")
+
+        self._app.run_process_task(
+            worker_fn=run_render_job,
+            args=(disc_res, self._get_renderer_pref(), self._get_rankdir(), 120),
+            on_success=on_rendered,
         )
 
     def _run_evaluation(self):
@@ -502,68 +774,30 @@ class DiscoveryPanel(BasePanel):
             )
             return
 
+        try:
+            timeout_seconds = self._parse_timeout_seconds()
+        except Exception as error:
+            messagebox.showerror("Invalid Timeout", str(error))
+            return
+
         # clear previous evaluation values before starting
         self._clear_evaluation_display()
         discovery_result = self._current_discovery
         target_log = self._evaluated_log
 
-        def task(report):
-            soundness = self._evaluator.check_soundness(
-                discovery_result,
-                status_callback=report,
-            )
-            metrics = self._evaluator.evaluate_quality(
-                target_log,
-                discovery_result,
-                status_callback=report,
-            )
-            return soundness, metrics
+        slim_df = target_log.get_slim_dataframe()
+        case_col = target_log.get_case_column()
+        activity_col = target_log.get_activity_column()
+        timestamp_col = target_log.get_timestamp_column()
 
         def on_success(payload):
             soundness, metrics = payload
-            status_label = soundness.get_status_label()
-            self._soundness_var.set(status_label)
-
-            if status_label == "Sound":
-                self._soundness_label.configure(foreground=AppTheme.SUCCESS)
-            elif status_label == "Not Sound":
-                self._soundness_label.configure(foreground=AppTheme.DANGER)
-            else:
-                self._soundness_label.configure(foreground=AppTheme.WARNING)
-
-            self._fitness_var.set(metrics.format_metric("fitness"))
-            self._precision_var.set(metrics.format_metric("precision"))
-            self._generalization_var.set(metrics.format_metric("generalization"))
-            self._simplicity_var.set(metrics.format_metric("simplicity"))
-
-            lines = [
-                f"Soundness Status: {status_label}",
-                "",
-                "Diagnostics:",
-                soundness.format_diagnostics_text(),
-            ]
-
-            fitness_details = metrics.get_fitness_details()
-            if fitness_details:
-                lines.append("")
-                lines.append("Token-Based Replay Fitness Details:")
-                for key, value in fitness_details.items():
-                    if isinstance(value, float):
-                        lines.append(f"- {key}: {value:.4f}")
-                    else:
-                        lines.append(f"- {key}: {value}")
-
-            errors = metrics.get_errors()
-            if errors:
-                lines.append("")
-                lines.append("Metric Errors (reported as N/A, never 0):")
-                for metric_key, reason in errors.items():
-                    lines.append(f"- {metric_key}: {reason}")
-
-            self._set_diagnostics_text("\n".join(lines))
+            discovery_result.set_soundness_result(soundness)
+            discovery_result.set_quality_metrics(metrics)
+            self._display_evaluation_results(discovery_result, soundness, metrics)
             self._app.set_status(
                 f"Evaluation finished for {discovery_result.get_algorithm_name()} "
-                f"(Soundness: {status_label})."
+                f"(Soundness: {soundness.get_status_label()})."
             )
 
         def on_error(error):
@@ -571,11 +805,60 @@ class DiscoveryPanel(BasePanel):
             self._set_diagnostics_text(f"Evaluation failed: {error}")
             messagebox.showerror("Evaluation Failed", f"Model evaluation failed:\n{error}")
 
-        self._app.run_background_task(
-            task_function=task,
+        def on_cancelled():
+            self._clear_evaluation_display()
+            self._set_diagnostics_text("Evaluation was cancelled by user.")
+
+        self._app.run_process_task(
+            worker_fn=run_evaluation_job,
+            args=(slim_df, case_col, activity_col, timestamp_col, discovery_result, timeout_seconds),
             on_success=on_success,
             on_error=on_error,
+            on_cancelled=on_cancelled,
         )
+
+    def _display_evaluation_results(self, discovery_result, soundness, metrics):
+        status_label = soundness.get_status_label()
+        self._soundness_var.set(status_label)
+
+        if status_label == "Sound":
+            self._soundness_label.configure(foreground=AppTheme.SUCCESS)
+        elif status_label == "Not Sound":
+            self._soundness_label.configure(foreground=AppTheme.DANGER)
+        else:
+            self._soundness_label.configure(foreground=AppTheme.WARNING)
+
+        self._fitness_var.set(metrics.format_metric("fitness"))
+        self._precision_var.set(metrics.format_metric("precision"))
+        self._generalization_var.set(metrics.format_metric("generalization"))
+        self._simplicity_var.set(metrics.format_metric("simplicity"))
+
+        lines = [
+            f"Model: {discovery_result.get_algorithm_name()}",
+            f"Soundness Status: {status_label}",
+            "",
+            "Diagnostics:",
+            soundness.format_diagnostics_text(),
+        ]
+
+        fitness_details = metrics.get_fitness_details()
+        if fitness_details:
+            lines.append("")
+            lines.append("Token-Based Replay Fitness Details:")
+            for key, value in fitness_details.items():
+                if isinstance(value, float):
+                    lines.append(f"- {key}: {value:.4f}")
+                else:
+                    lines.append(f"- {key}: {value}")
+
+        errors = metrics.get_errors()
+        if errors:
+            lines.append("")
+            lines.append("Metric Errors (reported as N/A, never 0):")
+            for metric_key, reason in errors.items():
+                lines.append(f"- {metric_key}: {reason}")
+
+        self._set_diagnostics_text("\n".join(lines))
 
     def _export_diagram(self, extension):
         if self._current_discovery is None:
@@ -603,7 +886,12 @@ class DiscoveryPanel(BasePanel):
             messagebox.showerror("Export Failed", str(error))
 
     def _export_metrics_csv(self):
-        if self._current_discovery is None:
+        export_target = (
+            self._comparison_results
+            if self._comparison_results
+            else self._current_discovery
+        )
+        if not export_target:
             messagebox.showinfo("No Model", "Run process discovery before exporting metrics.")
             return
 
@@ -617,7 +905,7 @@ class DiscoveryPanel(BasePanel):
             return
 
         try:
-            saved_path = self._metrics_exporter.export(self._current_discovery, output_path)
+            saved_path = self._metrics_exporter.export(export_target, output_path)
             messagebox.showinfo("Export Complete", f"Saved discovery metrics to:\n{saved_path}")
         except Exception as error:
             messagebox.showerror("Export Failed", str(error))
@@ -773,6 +1061,15 @@ class DiscoveryPanel(BasePanel):
         self._diagnostics_text.delete("1.0", tk.END)
         self._diagnostics_text.insert("1.0", content)
         self._diagnostics_text.configure(state="disabled")
+
+    def _cleanup_comparison_images(self):
+        for entry in self._comparison_payloads:
+            png_path = entry[4]
+            if png_path and os.path.exists(png_path):
+                try:
+                    os.remove(png_path)
+                except OSError:
+                    pass
 
     def _cleanup_temp_image(self):
         if self._temp_image_path and os.path.exists(self._temp_image_path):

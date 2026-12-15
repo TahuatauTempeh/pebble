@@ -8,6 +8,7 @@ from core.exporter import (
     CaseListCsvExporter,
     DiscoveryMetricsCsvExporter,
     SummaryCsvExporter,
+    XesSublogExporter,
 )
 
 __all__ = [
@@ -18,4 +19,5 @@ __all__ = [
     "SummaryCsvExporter",
     "CaseListCsvExporter",
     "DiscoveryMetricsCsvExporter",
+    "XesSublogExporter",
 ]
