@@ -1,6 +1,6 @@
 # polymorphic petri net renderers supporting both pm4py graphviz and a sugiyama-style matplotlib renderer
-# uses cycle-breaking, longest-path layering, virtual edge waypoints, and barycenter crossing minimization
-# so arrows route smoothly around nodes without overlapping
+# separates isolated transitions, straightens long corridors via monotone cubic bezier routing,
+# fans entry/exit ports on high-degree places, and computes exact post-routing bounds (zero clipping)
 
 from abc import ABC, abstractmethod
 from collections import defaultdict
@@ -81,7 +81,6 @@ class GraphvizPetriNetRenderer(BasePetriNetRenderer):
             parameters=parameters,
         )
 
-        # apply readable graph spacing and smooth spline routing
         gviz.attr(
             rankdir=self._rankdir,
             splines="spline",
@@ -105,9 +104,9 @@ class GraphvizPetriNetRenderer(BasePetriNetRenderer):
 class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
     """built-in sugiyama layered petri net renderer using matplotlib.
 
-    breaks cycles for layering, inserts virtual waypoints for long-span edges,
-    runs barycenter sweeps to reduce crossings, and routes loop back-edges
-    through dedicated outer lanes so arrows never cut through node labels.
+    separates isolated 0-degree nodes, breaks cycles, straightens long-span corridors,
+    routes curves with monotone-clamped cubic splines, fans ports on high-degree places,
+    and fits the canvas tightly around all nodes and outer loop curves with zero clipping.
     """
 
     # constructor
@@ -130,21 +129,38 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
         places = list(petri_net.places)
         transitions = list(petri_net.transitions)
         arcs = list(petri_net.arcs)
+        all_nodes = places + transitions
 
-        # assign clean, short display names for verbose alpha-miner place tuples
         place_labels = self._build_clean_place_labels(
             places,
             initial_marking,
             final_marking,
         )
-
-        # compute node sizes before layout so spacing adapts cleanly
         node_sizes = self._compute_node_sizes(places, transitions)
 
-        # run sugiyama layered layout with virtual waypoints
+        # partition nodes into connected (degree > 0) vs isolated (degree == 0)
+        connected_set = set()
+        for arc in arcs:
+            connected_set.add(arc.source)
+            connected_set.add(arc.target)
+        # keep initial/final marking places inside the main graph even if disconnected
+        for place in places:
+            if initial_marking.get(place, 0) > 0 or final_marking.get(place, 0) > 0:
+                connected_set.add(place)
+
+        connected_places = [place for place in places if place in connected_set]
+        connected_transitions = [t for t in transitions if t in connected_set]
+        isolated_nodes = [
+            node for node in all_nodes if node not in connected_set
+        ]
+        isolated_nodes.sort(
+            key=lambda node: str(getattr(node, "label", None) or getattr(node, "name", ""))
+        )
+
+        # run sugiyama layout on connected subgraph only
         layout_data = self._compute_sugiyama_layout(
-            places=places,
-            transitions=transitions,
+            places=connected_places,
+            transitions=connected_transitions,
             arcs=arcs,
             initial_marking=initial_marking,
             final_marking=final_marking,
@@ -162,50 +178,86 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
                 for node, (x_val, y_val) in positions.items()
             }
 
-        # compute bounds including outer loop lanes
-        if positions:
-            all_x = [coord[0] for coord in positions.values()]
-            all_y = [coord[1] for coord in positions.values()]
-            x_min, x_max = min(all_x), max(all_x)
-            y_min, y_max = min(all_y), max(all_y)
-        else:
-            x_min, x_max, y_min, y_max = -2.0, 2.0, -2.0, 2.0
+        # precompute outer back-edge cubic curves so their bounds are never clipped
+        back_curves = self._compute_back_arc_curves(
+            back_arcs=back_arcs,
+            positions=positions,
+            node_sizes=node_sizes,
+        )
 
-        loop_padding = 1.2 + 0.45 * min(len(back_arcs), 10)
-        if self._rankdir == "LR":
-            y_min -= loop_padding
-            y_max += loop_padding
-            x_min -= 2.0
-            x_max += 2.0
+        # compute bounds from connected nodes, dummy waypoints, and back-edge control points
+        bounds_points = []
+        for node, (cx, cy) in positions.items():
+            if isinstance(node, tuple):
+                bounds_points.append((cx, cy))
+            else:
+                width, height, _shape = node_sizes[node]
+                bounds_points.append((cx - width / 2.0, cy - height / 2.0))
+                bounds_points.append((cx + width / 2.0, cy + height / 2.0))
+
+        for curve in back_curves:
+            bounds_points.extend(curve["points"])
+
+        # place isolated 0-degree nodes in a compact horizontal grid below the main graph
+        isolated_header_pos = None
+        if isolated_nodes:
+            if bounds_points:
+                base_x_min = min(pt[0] for pt in bounds_points)
+                base_x_max = max(pt[0] for pt in bounds_points)
+                base_y_min = min(pt[1] for pt in bounds_points)
+                center_x = (base_x_min + base_x_max) / 2.0
+            else:
+                center_x = 0.0
+                base_y_min = 0.0
+
+            cols = min(6, max(1, len(isolated_nodes)))
+            col_step = 2.95
+            row_step = 1.45
+            grid_start_x = center_x - ((cols - 1) * col_step) / 2.0
+            grid_top_y = base_y_min - 2.1
+
+            isolated_header_pos = (center_x, grid_top_y + 0.85)
+            bounds_points.append((center_x, grid_top_y + 1.05))
+
+            for idx, node in enumerate(isolated_nodes):
+                row_idx = idx // cols
+                col_idx = idx % cols
+                nx = grid_start_x + col_idx * col_step
+                ny = grid_top_y - row_idx * row_step
+                positions[node] = (nx, ny)
+                width, height, _shape = node_sizes[node]
+                bounds_points.append((nx - width / 2.0, ny - height / 2.0))
+                bounds_points.append((nx + width / 2.0, ny + height / 2.0))
+
+        if bounds_points:
+            x_min = min(pt[0] for pt in bounds_points) - 1.5
+            x_max = max(pt[0] for pt in bounds_points) + 1.5
+            y_min = min(pt[1] for pt in bounds_points) - 1.4
+            y_max = max(pt[1] for pt in bounds_points) + 1.4
         else:
-            x_min -= loop_padding + 1.2
-            x_max += loop_padding + 1.2
-            y_min -= 1.8
-            y_max += 1.8
+            x_min, x_max, y_min, y_max = -3.0, 3.0, -2.0, 2.0
 
         x_span = max(x_max - x_min, 4.0)
         y_span = max(y_max - y_min, 3.0)
 
-        # match figure aspect ratio to graph bounds so there is no wasted whitespace
-        # and scale font sizes from inches-per-data-unit so text always fits inside boxes
         inches_per_unit = 0.72
-        if x_span * inches_per_unit > 44.0:
-            inches_per_unit = 44.0 / x_span
-        if y_span * inches_per_unit > 32.0:
-            inches_per_unit = min(inches_per_unit, 32.0 / y_span)
-        inches_per_unit = max(0.32, inches_per_unit)
+        if x_span * inches_per_unit > 42.0:
+            inches_per_unit = 42.0 / x_span
+        if y_span * inches_per_unit > 30.0:
+            inches_per_unit = min(inches_per_unit, 30.0 / y_span)
+        inches_per_unit = max(0.34, inches_per_unit)
 
-        fig_width = max(10.0, x_span * inches_per_unit + 1.4)
-        fig_height = max(5.5, y_span * inches_per_unit + 1.8)
-        transition_fontsize = max(6.0, min(9.5, inches_per_unit * 12.2))
+        fig_width = max(10.0, x_span * inches_per_unit + 1.2)
+        fig_height = max(5.5, y_span * inches_per_unit + 1.6)
+        transition_fontsize = max(6.2, min(9.5, inches_per_unit * 12.2))
         place_fontsize = max(5.8, min(8.2, inches_per_unit * 10.5))
 
-        render_dpi = int(dpi) if dpi is not None else 150
+        render_dpi = int(dpi) if dpi is not None else 140
         figure, axis = plt.subplots(figsize=(fig_width, fig_height), dpi=render_dpi)
         figure.patch.set_facecolor("white")
         axis.set_facecolor("white")
 
-        # 1. draw forward routed arcs (through virtual corridors)
+        # 1. draw forward routed arcs with fanned ports and monotone cubic splines
         self._draw_forward_routes(
             axis=axis,
             forward_routes=forward_routes,
@@ -213,24 +265,28 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
             node_sizes=node_sizes,
         )
 
-        # 2. draw same-layer arcs with subtle side bends
+        # 2. draw same-layer arcs
         self._draw_same_layer_arcs(
             axis=axis,
             same_layer_arcs=same_layer_arcs,
             positions=positions,
-            node_sizes=node_sizes,
         )
 
-        # 3. draw back-edges (loops) along staggered outer channels
-        self._draw_back_arcs(
-            axis=axis,
-            back_arcs=back_arcs,
-            positions=positions,
-            node_sizes=node_sizes,
-            envelope=(x_min, x_max, y_min, y_max),
-        )
+        # 3. draw precomputed outer loop back-edges
+        for curve in back_curves:
+            p0, p1, p2, p3 = curve["points"]
+            self._draw_cubic_arrow(
+                axis=axis,
+                p0=p0,
+                p1=p1,
+                p2=p2,
+                p3=p3,
+                color="#D97706",
+                linestyle="--",
+                linewidth=1.2,
+            )
 
-        # 4. draw places & transitions on top so labels are never obscured by lines
+        # 4. draw places & transitions on top
         self._draw_places(
             axis=axis,
             places=places,
@@ -248,7 +304,19 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
             label_fontsize=transition_fontsize,
         )
 
-        # title and legend
+        if isolated_header_pos is not None:
+            axis.text(
+                isolated_header_pos[0],
+                isolated_header_pos[1],
+                f"Unconnected transitions ({len(isolated_nodes)} with no discovered arcs)",
+                ha="center",
+                va="center",
+                fontsize=max(7.5, place_fontsize + 0.8),
+                fontstyle="italic",
+                color="#64748B",
+                zorder=5,
+            )
+
         title_text = (
             f"{discovery_result.get_algorithm_name()} — {discovery_result.get_dataset_label()} "
             f"({len(places)} places, {len(transitions)} transitions, {len(arcs)} arcs)"
@@ -294,17 +362,17 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
         """return (width, height, shape) geometry for each petri net node."""
         sizes = {}
         for place in places:
-            sizes[place] = (0.76, 0.76, "circle")
+            sizes[place] = (0.74, 0.74, "circle")
 
         for transition in transitions:
             if transition.label is None:
-                sizes[transition] = (0.34, 0.88, "tau")
+                sizes[transition] = (0.32, 0.84, "tau")
             else:
-                wrapped = textwrap.fill(str(transition.label), width=15)
+                wrapped = textwrap.fill(str(transition.label), width=16)
                 lines = wrapped.splitlines()
                 max_chars = max(len(line) for line in lines) if lines else 6
-                box_width = max(1.75, min(2.65, 0.145 * max_chars + 0.55))
-                box_height = max(0.84, 0.38 * len(lines) + 0.36)
+                box_width = max(1.65, min(2.55, 0.135 * max_chars + 0.50))
+                box_height = max(0.76, 0.35 * len(lines) + 0.30)
                 sizes[transition] = (box_width, box_height, "box")
         return sizes
 
@@ -316,16 +384,27 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
         initial_marking,
         final_marking,
     ):
-        """compute layered coordinates with virtual waypoints and crossing minimization."""
+        """compute layered coordinates with virtual waypoints, crossing minimization, and straight corridors."""
         all_nodes = places + transitions
+        if not all_nodes:
+            return {
+                "positions": {},
+                "forward_routes": [],
+                "back_arcs": [],
+                "same_layer_arcs": [],
+            }
+
+        node_set = set(all_nodes)
+        active_arcs = [
+            arc for arc in arcs if arc.source in node_set and arc.target in node_set
+        ]
+
         outgoing = defaultdict(list)
         incoming = defaultdict(list)
-
-        for arc in arcs:
+        for arc in active_arcs:
             outgoing[arc.source].append(arc.target)
             incoming[arc.target].append(arc.source)
 
-        # deterministic neighbor ordering
         def node_sort_key(node):
             is_place = node in places
             label = getattr(node, "label", None) or getattr(node, "name", "")
@@ -344,7 +423,7 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
             if node not in start_nodes:
                 start_nodes.append(node)
 
-        visit_state = {}  # 0=unvisited, 1=visiting(on stack), 2=done
+        visit_state = {}
         back_edge_set = set()
 
         for root in start_nodes:
@@ -368,15 +447,14 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
                     visit_state[current] = 2
                     stack.pop()
 
-        # build forward DAG adjacency
         dag_out = defaultdict(list)
         dag_in = defaultdict(list)
-        for arc in arcs:
+        for arc in active_arcs:
             if (arc.source, arc.target) not in back_edge_set and arc.source != arc.target:
                 dag_out[arc.source].append(arc.target)
                 dag_in[arc.target].append(arc.source)
 
-        # step 2: longest-path layer assignment on the forward DAG
+        # step 2: longest-path layer assignment on forward DAG
         in_degree = {node: len(dag_in[node]) for node in all_nodes}
         topo_order = []
         ready = [node for node in all_nodes if in_degree[node] == 0]
@@ -390,7 +468,6 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
                 if in_degree[neighbor] == 0:
                     ready.append(neighbor)
 
-        # safety fallback if any node remained
         for node in all_nodes:
             if node not in topo_order:
                 topo_order.append(node)
@@ -407,7 +484,6 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
             if node not in initial_set and not dag_in[node] and dag_out[node]:
                 layer_of[node] = max(0, min(layer_of[child] for child in dag_out[node]) - 1)
 
-        # keep final marking places on the far right layer
         final_places = [place for place in places if final_marking.get(place, 0) > 0]
         if final_places:
             max_layer = max(layer_of.values(), default=0)
@@ -422,12 +498,13 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
 
         virtual_adj_out = defaultdict(list)
         virtual_adj_in = defaultdict(list)
+        dummy_endpoints = {}  # dummy_id -> (src_node, dst_node, fraction_t)
         forward_routes = []
         back_arcs = []
         same_layer_arcs = []
         dummy_counter = 0
 
-        for arc in arcs:
+        for arc in active_arcs:
             src, dst = arc.source, arc.target
             if src == dst or layer_of[dst] < layer_of[src]:
                 back_arcs.append(arc)
@@ -444,9 +521,10 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
             else:
                 route = [src]
                 prev_node = src
-                for mid_layer in range(layer_of[src] + 1, layer_of[dst]):
+                for step_k, mid_layer in enumerate(range(layer_of[src] + 1, layer_of[dst]), start=1):
                     dummy_id = ("__dummy__", dummy_counter)
                     dummy_counter += 1
+                    dummy_endpoints[dummy_id] = (src, dst, step_k / float(span))
                     layer_nodes[mid_layer].append(dummy_id)
                     virtual_adj_out[prev_node].append(dummy_id)
                     virtual_adj_in[dummy_id].append(prev_node)
@@ -457,7 +535,7 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
                 route.append(dst)
                 forward_routes.append(route)
 
-        # step 4: barycenter crossing minimization (12 forward/backward sweeps)
+        # step 4: barycenter crossing minimization (12 sweeps)
         sorted_layers = sorted(layer_nodes.keys())
         for layer_idx in sorted_layers:
             layer_nodes[layer_idx].sort(
@@ -473,7 +551,6 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
                 order_index[item] = float(pos_idx)
 
         for _sweep in range(12):
-            # forward sweep (left -> right)
             for layer_idx in sorted_layers[1:]:
                 def forward_barycenter(item):
                     preds = virtual_adj_in.get(item, [])
@@ -485,7 +562,6 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
                 for pos_idx, item in enumerate(layer_nodes[layer_idx]):
                     order_index[item] = float(pos_idx)
 
-            # backward sweep (right -> left)
             for layer_idx in reversed(sorted_layers[:-1]):
                 def backward_barycenter(item):
                     succs = virtual_adj_out.get(item, [])
@@ -497,61 +573,78 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
                 for pos_idx, item in enumerate(layer_nodes[layer_idx]):
                     order_index[item] = float(pos_idx)
 
-        # step 5: assign clean (x, y) coordinates with generous non-overlapping spacing
-        x_spacing = 3.55
-        real_node_gap = 2.05
-        dummy_gap = 0.85
+        # step 5: compact spacing + corridor-straightening coordinate polishing
+        x_spacing = 3.10
+        real_node_gap = 1.48
+        mixed_gap = 0.96
+        dummy_gap = 0.42
 
-        positions = {}
+        def pair_gap(prev_item, curr_item):
+            prev_dummy = isinstance(prev_item, tuple)
+            curr_dummy = isinstance(curr_item, tuple)
+            if prev_dummy and curr_dummy:
+                return dummy_gap
+            if prev_dummy or curr_dummy:
+                return mixed_gap
+            return real_node_gap
+
         y_coords = {}
-
         for layer_idx in sorted_layers:
             items = layer_nodes[layer_idx]
-            # give real nodes generous vertical spacing and dummy waypoints sleek lanes
             offsets = [0.0]
             for idx in range(1, len(items)):
-                prev_is_dummy = isinstance(items[idx - 1], tuple)
-                curr_is_dummy = isinstance(items[idx], tuple)
-                if prev_is_dummy and curr_is_dummy:
-                    step_gap = dummy_gap
-                elif prev_is_dummy or curr_is_dummy:
-                    step_gap = 1.35
-                else:
-                    step_gap = real_node_gap
-                offsets.append(offsets[-1] + step_gap)
+                offsets.append(offsets[-1] + pair_gap(items[idx - 1], items[idx]))
 
             center_offset = offsets[-1] / 2.0 if offsets else 0.0
             for item, raw_y in zip(items, offsets):
                 y_coords[item] = center_offset - raw_y
 
-        # gentle vertical alignment passes (pulls connected nodes straight while keeping min gaps)
-        for _pass in range(4):
+        def enforce_layer_gaps(items, desired_values):
+            for idx in range(1, len(items)):
+                min_gap = pair_gap(items[idx - 1], items[idx])
+                if desired_values[idx] > desired_values[idx - 1] - min_gap:
+                    desired_values[idx] = desired_values[idx - 1] - min_gap
+            mid_val = (desired_values[0] + desired_values[-1]) / 2.0 if desired_values else 0.0
+            for item, val in zip(items, desired_values):
+                y_coords[item] = val - mid_val
+
+        # 6 alternating alignment passes; pull dummy chains toward straight lines between src & dst
+        for _pass in range(6):
             for layer_idx in sorted_layers[1:]:
                 items = layer_nodes[layer_idx]
                 desired = []
                 for item in items:
-                    neighbors = virtual_adj_in.get(item, []) + virtual_adj_out.get(item, [])
-                    if neighbors:
-                        avg_y = sum(y_coords[n] for n in neighbors) / len(neighbors)
-                        desired.append(0.65 * avg_y + 0.35 * y_coords[item])
+                    if isinstance(item, tuple):
+                        src, dst, frac = dummy_endpoints[item]
+                        straight_y = (1.0 - frac) * y_coords[src] + frac * y_coords[dst]
+                        desired.append(0.85 * straight_y + 0.15 * y_coords[item])
                     else:
-                        desired.append(y_coords[item])
+                        neighbors = virtual_adj_in.get(item, []) + virtual_adj_out.get(item, [])
+                        if neighbors:
+                            avg_y = sum(y_coords[n] for n in neighbors) / len(neighbors)
+                            desired.append(0.65 * avg_y + 0.35 * y_coords[item])
+                        else:
+                            desired.append(y_coords[item])
+                enforce_layer_gaps(items, desired)
 
-                # enforce descending order with minimum gap so nothing collides
-                for idx in range(1, len(items)):
-                    prev_is_dummy = isinstance(items[idx - 1], tuple)
-                    curr_is_dummy = isinstance(items[idx], tuple)
-                    min_gap = dummy_gap if (prev_is_dummy and curr_is_dummy) else (
-                        1.35 if (prev_is_dummy or curr_is_dummy) else real_node_gap
-                    )
-                    if desired[idx] > desired[idx - 1] - min_gap:
-                        desired[idx] = desired[idx - 1] - min_gap
+            for layer_idx in reversed(sorted_layers[:-1]):
+                items = layer_nodes[layer_idx]
+                desired = []
+                for item in items:
+                    if isinstance(item, tuple):
+                        src, dst, frac = dummy_endpoints[item]
+                        straight_y = (1.0 - frac) * y_coords[src] + frac * y_coords[dst]
+                        desired.append(0.85 * straight_y + 0.15 * y_coords[item])
+                    else:
+                        neighbors = virtual_adj_in.get(item, []) + virtual_adj_out.get(item, [])
+                        if neighbors:
+                            avg_y = sum(y_coords[n] for n in neighbors) / len(neighbors)
+                            desired.append(0.65 * avg_y + 0.35 * y_coords[item])
+                        else:
+                            desired.append(y_coords[item])
+                enforce_layer_gaps(items, desired)
 
-                # re-center gently around zero
-                mid_val = (desired[0] + desired[-1]) / 2.0 if desired else 0.0
-                for item, new_y in zip(items, desired):
-                    y_coords[item] = new_y - mid_val
-
+        positions = {}
         for layer_idx in sorted_layers:
             x_val = layer_idx * x_spacing
             for item in layer_nodes[layer_idx]:
@@ -565,7 +658,7 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
         }
 
     def _port_offset(self, node, node_sizes, side):
-        """return (dx, dy) anchor offset from node center to its edge port."""
+        """return base (dx, dy) anchor offset from node center to its edge port."""
         width, height, shape = node_sizes[node]
         if shape == "circle":
             radius = width / 2.0
@@ -587,76 +680,150 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
             return (0.0, half_h)
         return (0.0, -half_h)
 
-    def _draw_forward_routes(self, axis, forward_routes, positions, node_sizes):
-        """draw smooth cubic bezier curves connecting each forward edge through its waypoints."""
+    def _compute_fanned_ports(self, forward_routes, positions, node_sizes):
+        """distribute multiple arcs touching the same node side across a clean angular/linear fan."""
         exit_side = "right" if self._rankdir == "LR" else "bottom"
         enter_side = "left" if self._rankdir == "LR" else "top"
 
-        for route in forward_routes:
+        exit_groups = defaultdict(list)
+        enter_groups = defaultdict(list)
+
+        for route_idx, route in enumerate(forward_routes):
             src_node = route[0]
             dst_node = route[-1]
-            src_center = positions[src_node]
-            dst_center = positions[dst_node]
+            next_pt = positions[route[1]]
+            prev_pt = positions[route[-2]]
+            exit_groups[src_node].append((route_idx, next_pt))
+            enter_groups[dst_node].append((route_idx, prev_pt))
 
-            src_dx, src_dy = self._port_offset(src_node, node_sizes, exit_side)
-            dst_dx, dst_dy = self._port_offset(dst_node, node_sizes, enter_side)
+        exit_points = {}
+        enter_points = {}
 
-            points = [(src_center[0] + src_dx, src_center[1] + src_dy)]
+        def assign_fan(groups, side, output_map):
+            for node, entries in groups.items():
+                cx, cy = positions[node]
+                width, height, shape = node_sizes[node]
+                count = len(entries)
+
+                # sort by perpendicular coordinate of neighbor so ports never cross
+                if self._rankdir == "LR":
+                    entries.sort(key=lambda item: item[1][1])
+                else:
+                    entries.sort(key=lambda item: item[1][0])
+
+                for rank, (route_idx, _pt) in enumerate(entries):
+                    t = 0.0 if count == 1 else ((rank / float(count - 1)) - 0.5) * 2.0
+
+                    if shape == "circle":
+                        radius = width / 2.0
+                        max_angle = math.radians(55.0)
+                        angle = t * max_angle
+                        if side == "right":
+                            px = cx + radius * math.cos(angle)
+                            py = cy + radius * math.sin(angle)
+                        elif side == "left":
+                            px = cx - radius * math.cos(angle)
+                            py = cy + radius * math.sin(angle)
+                        elif side == "bottom":
+                            px = cx + radius * math.sin(angle)
+                            py = cy - radius * math.cos(angle)
+                        else:
+                            px = cx + radius * math.sin(angle)
+                            py = cy + radius * math.cos(angle)
+                    else:
+                        half_w = width / 2.0
+                        half_h = height / 2.0
+                        if side == "right":
+                            px = cx + half_w
+                            py = cy + t * (half_h * 0.70)
+                        elif side == "left":
+                            px = cx - half_w
+                            py = cy + t * (half_h * 0.70)
+                        elif side == "bottom":
+                            px = cx + t * (half_w * 0.70)
+                            py = cy - half_h
+                        else:
+                            px = cx + t * (half_w * 0.70)
+                            py = cy + half_h
+
+                    output_map[route_idx] = (px, py)
+
+        assign_fan(exit_groups, exit_side, exit_points)
+        assign_fan(enter_groups, enter_side, enter_points)
+        return exit_points, enter_points
+
+    def _draw_forward_routes(self, axis, forward_routes, positions, node_sizes):
+        """draw smooth non-wavy curves connecting each forward edge through its waypoints."""
+        exit_points, enter_points = self._compute_fanned_ports(
+            forward_routes=forward_routes,
+            positions=positions,
+            node_sizes=node_sizes,
+        )
+
+        for route_idx, route in enumerate(forward_routes):
+            points = [exit_points[route_idx]]
             for mid_node in route[1:-1]:
                 points.append(positions[mid_node])
-            points.append((dst_center[0] + dst_dx, dst_center[1] + dst_dy))
+            points.append(enter_points[route_idx])
 
             self._draw_smooth_polyline_arrow(
                 axis=axis,
                 points=points,
                 color="#475569",
                 linestyle="-",
-                linewidth=1.25,
-                alpha=0.88,
+                linewidth=1.18,
+                alpha=0.86,
             )
 
-    def _draw_same_layer_arcs(self, axis, same_layer_arcs, positions, node_sizes):
+    @staticmethod
+    def _draw_same_layer_arcs(axis, same_layer_arcs, positions):
         """draw arcs connecting two nodes in the same layer with a gentle side curve."""
         for arc in same_layer_arcs:
+            if arc.source not in positions or arc.target not in positions:
+                continue
             start = positions[arc.source]
             end = positions[arc.target]
             arrow = patches.FancyArrowPatch(
                 start,
                 end,
-                connectionstyle="arc3,rad=0.35",
-                arrowstyle="-|>,head_length=6.5,head_width=3.8",
+                connectionstyle="arc3,rad=0.32",
+                arrowstyle="-|>,head_length=6.0,head_width=3.5",
                 color="#64748B",
-                linewidth=1.2,
-                shrinkA=22,
-                shrinkB=22,
+                linewidth=1.15,
+                shrinkA=20,
+                shrinkB=20,
                 alpha=0.85,
                 zorder=1,
             )
             axis.add_patch(arrow)
 
-    def _draw_back_arcs(self, axis, back_arcs, positions, node_sizes, envelope):
-        """route loop back-edges smoothly outside the main graph in staggered non-overlapping lanes."""
+    def _compute_back_arc_curves(self, back_arcs, positions, node_sizes):
+        """compute outer staggered cubic bezier lanes for loop/back edges before final bounds."""
         if not back_arcs:
-            return
+            return []
 
-        x_min, x_max, y_min, y_max = envelope
+        real_positions = [
+            pos for node, pos in positions.items() if not isinstance(node, tuple)
+        ]
+        if not real_positions:
+            return []
+
+        inner_y_top = max(p[1] for p in real_positions)
+        inner_y_bottom = min(p[1] for p in real_positions)
+        inner_x_left = min(p[0] for p in real_positions)
+        inner_x_right = max(p[0] for p in real_positions)
+
         sorted_back = sorted(
-            back_arcs,
+            [arc for arc in back_arcs if arc.source in positions and arc.target in positions],
             key=lambda arc: abs(positions[arc.source][0] - positions[arc.target][0]),
         )
 
-        # alternate top/bottom (or left/right in TB) lanes with staggered heights
-        inner_y_top = max(p[1] for p in positions.values())
-        inner_y_bottom = min(p[1] for p in positions.values())
-        inner_x_left = min(p[0] for p in positions.values())
-        inner_x_right = max(p[0] for p in positions.values())
-
+        curves = []
         for index, arc in enumerate(sorted_back):
             src_pos = positions[arc.source]
             dst_pos = positions[arc.target]
 
             if arc.source == arc.target:
-                # self-loop cleanly above node
                 cx, cy = src_pos
                 w, h, _ = node_sizes[arc.source]
                 loop_h = h / 2.0 + 0.65
@@ -666,16 +833,7 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
                     (cx - w * 0.45, cy + loop_h),
                     (cx - w * 0.25, cy + h / 2.0),
                 ]
-                self._draw_cubic_arrow(
-                    axis=axis,
-                    p0=pts[0],
-                    p1=pts[1],
-                    p2=pts[2],
-                    p3=pts[3],
-                    color="#D97706",
-                    linestyle="--",
-                    linewidth=1.25,
-                )
+                curves.append({"points": pts})
                 continue
 
             lane_rank = (index // 2) + 1
@@ -689,9 +847,9 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
                 p3 = (dst_pos[0] + dst_dx, dst_pos[1] + dst_dy)
 
                 if use_upper:
-                    lane_y = inner_y_top + 0.95 + (lane_rank - 1) * 0.42
+                    lane_y = inner_y_top + 1.05 + (lane_rank - 1) * 0.42
                 else:
-                    lane_y = inner_y_bottom - 0.95 - (lane_rank - 1) * 0.42
+                    lane_y = inner_y_bottom - 1.05 - (lane_rank - 1) * 0.42
 
                 p1 = (p0[0], lane_y)
                 p2 = (p3[0], lane_y)
@@ -703,23 +861,54 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
                 p3 = (dst_pos[0] + dst_dx, dst_pos[1] + dst_dy)
 
                 if use_upper:
-                    lane_x = inner_x_right + 1.1 + (lane_rank - 1) * 0.45
+                    lane_x = inner_x_right + 1.25 + (lane_rank - 1) * 0.45
                 else:
-                    lane_x = inner_x_left - 1.1 - (lane_rank - 1) * 0.45
+                    lane_x = inner_x_left - 1.25 - (lane_rank - 1) * 0.45
 
                 p1 = (lane_x, p0[1])
                 p2 = (lane_x, p3[1])
 
-            self._draw_cubic_arrow(
-                axis=axis,
-                p0=p0,
-                p1=p1,
-                p2=p2,
-                p3=p3,
-                color="#D97706",
-                linestyle="--",
-                linewidth=1.2,
-            )
+            curves.append({"points": [p0, p1, p2, p3]})
+
+        return curves
+
+    @staticmethod
+    def _monotone_slopes(coords_primary, coords_perp):
+        """compute Fritsch-Carlson monotone-clamped slopes d(perp)/d(primary) for smooth splines."""
+        n = len(coords_primary)
+        secants = []
+        for idx in range(n - 1):
+            dp = coords_primary[idx + 1] - coords_primary[idx]
+            if abs(dp) < 1e-6:
+                secants.append(0.0)
+            else:
+                secants.append((coords_perp[idx + 1] - coords_perp[idx]) / dp)
+
+        slopes = [0.0] * n
+        slopes[0] = secants[0]
+        slopes[-1] = secants[-1]
+        for idx in range(1, n - 1):
+            if secants[idx - 1] * secants[idx] <= 0.0:
+                slopes[idx] = 0.0
+            else:
+                slopes[idx] = 0.5 * (secants[idx - 1] + secants[idx])
+
+        # clamp tangents to prevent overshoot/wiggles
+        for idx in range(n - 1):
+            d_k = secants[idx]
+            if abs(d_k) < 1e-9:
+                slopes[idx] = 0.0
+                slopes[idx + 1] = 0.0
+            else:
+                a = slopes[idx] / d_k
+                b = slopes[idx + 1] / d_k
+                norm_sq = a * a + b * b
+                if norm_sq > 9.0:
+                    tau = 3.0 / math.sqrt(norm_sq)
+                    slopes[idx] = tau * a * d_k
+                    slopes[idx + 1] = tau * b * d_k
+
+        return slopes
 
     def _draw_smooth_polyline_arrow(
         self,
@@ -727,35 +916,54 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
         points,
         color,
         linestyle="-",
-        linewidth=1.25,
-        alpha=0.88,
+        linewidth=1.18,
+        alpha=0.86,
     ):
-        """draw a smooth C1 cubic bezier curve through a sequence of waypoints with an arrowhead."""
+        """draw a monotone-clamped cubic Bezier spline without wavy staircases."""
         if len(points) < 2:
             return
 
-        verts = [points[0]]
-        codes = [Path.MOVETO]
-
-        for idx in range(len(points) - 1):
-            start = points[idx]
-            end = points[idx + 1]
+        if len(points) == 2:
+            p0, p1 = points[0], points[1]
             if self._rankdir == "LR":
-                mid_x = (start[0] + end[0]) / 2.0
-                c1 = (mid_x, start[1])
-                c2 = (mid_x, end[1])
+                dx = (p1[0] - p0[0]) * 0.42
+                c1 = (p0[0] + dx, p0[1])
+                c2 = (p1[0] - dx, p1[1])
             else:
-                mid_y = (start[1] + end[1]) / 2.0
-                c1 = (start[0], mid_y)
-                c2 = (end[0], mid_y)
+                dy = (p1[1] - p0[1]) * 0.42
+                c1 = (p0[0], p0[1] + dy)
+                c2 = (p1[0], p1[1] - dy)
+            verts = [p0, c1, c2, p1]
+            codes = [Path.MOVETO, Path.CURVE4, Path.CURVE4, Path.CURVE4]
+        else:
+            verts = [points[0]]
+            codes = [Path.MOVETO]
 
-            verts.extend([c1, c2, end])
-            codes.extend([Path.CURVE4, Path.CURVE4, Path.CURVE4])
+            if self._rankdir == "LR":
+                xs = [pt[0] for pt in points]
+                ys = [pt[1] for pt in points]
+                slopes = self._monotone_slopes(xs, ys)
+                for idx in range(len(points) - 1):
+                    dx = xs[idx + 1] - xs[idx]
+                    c1 = (xs[idx] + dx / 3.0, ys[idx] + slopes[idx] * (dx / 3.0))
+                    c2 = (xs[idx + 1] - dx / 3.0, ys[idx + 1] - slopes[idx + 1] * (dx / 3.0))
+                    verts.extend([c1, c2, points[idx + 1]])
+                    codes.extend([Path.CURVE4, Path.CURVE4, Path.CURVE4])
+            else:
+                ys = [pt[1] for pt in points]
+                xs = [pt[0] for pt in points]
+                slopes = self._monotone_slopes(ys, xs)
+                for idx in range(len(points) - 1):
+                    dy = ys[idx + 1] - ys[idx]
+                    c1 = (xs[idx] + slopes[idx] * (dy / 3.0), ys[idx] + dy / 3.0)
+                    c2 = (xs[idx + 1] - slopes[idx + 1] * (dy / 3.0), ys[idx + 1] - dy / 3.0)
+                    verts.extend([c1, c2, points[idx + 1]])
+                    codes.extend([Path.CURVE4, Path.CURVE4, Path.CURVE4])
 
         curve_path = Path(verts, codes)
         arrow_patch = patches.FancyArrowPatch(
             path=curve_path,
-            arrowstyle="-|>,head_length=6.5,head_width=3.6",
+            arrowstyle="-|>,head_length=6.0,head_width=3.3",
             color=color,
             linestyle=linestyle,
             linewidth=linewidth,
@@ -772,7 +980,7 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
         )
         arrow_patch = patches.FancyArrowPatch(
             path=curve_path,
-            arrowstyle="-|>,head_length=6.5,head_width=3.6",
+            arrowstyle="-|>,head_length=6.0,head_width=3.4",
             color=color,
             linestyle=linestyle,
             linewidth=linewidth,
@@ -789,9 +997,11 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
         place_labels,
         initial_marking,
         final_marking,
-        label_fontsize=7.6,
+        label_fontsize=7.5,
     ):
         for place in places:
+            if place not in positions:
+                continue
             x_coord, y_coord = positions[place]
             init_tokens = initial_marking.get(place, 0)
             final_tokens = final_marking.get(place, 0)
@@ -811,7 +1021,7 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
 
             circle = patches.Circle(
                 (x_coord, y_coord),
-                radius=0.38,
+                radius=0.37,
                 facecolor=face_color,
                 edgecolor=edge_color,
                 linewidth=line_width,
@@ -827,7 +1037,7 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
                     token_label,
                     ha="center",
                     va="center",
-                    fontsize=13,
+                    fontsize=12.5,
                     fontweight="bold",
                     color="#15803D",
                     zorder=5,
@@ -835,7 +1045,7 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
             elif final_tokens > 0:
                 inner_circle = patches.Circle(
                     (x_coord, y_coord),
-                    radius=0.25,
+                    radius=0.24,
                     facecolor="none",
                     edgecolor="#B91C1C",
                     linewidth=1.4,
@@ -848,7 +1058,7 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
                     "■",
                     ha="center",
                     va="center",
-                    fontsize=8.5,
+                    fontsize=8.2,
                     color="#B91C1C",
                     zorder=6,
                 )
@@ -856,20 +1066,22 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
             label_text = place_labels.get(place, str(place.name))
             axis.text(
                 x_coord,
-                y_coord - 0.52,
+                y_coord - 0.50,
                 label_text,
                 ha="center",
                 va="top",
                 fontsize=label_fontsize,
                 fontweight="medium",
                 color="#475569",
-                bbox=dict(boxstyle="round,pad=0.12", facecolor="white", edgecolor="none", alpha=0.85),
+                bbox=dict(boxstyle="round,pad=0.12", facecolor="white", edgecolor="none", alpha=0.88),
                 zorder=5,
             )
 
     @staticmethod
     def _draw_transitions(axis, transitions, positions, node_sizes, label_fontsize=8.2):
         for transition in transitions:
+            if transition not in positions:
+                continue
             x_coord, y_coord = positions[transition]
             width, height, shape = node_sizes[transition]
 
@@ -886,11 +1098,10 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
                 )
                 axis.add_patch(rect)
             else:
-                wrapped_label = textwrap.fill(str(transition.label), width=15)
+                wrapped_label = textwrap.fill(str(transition.label), width=16)
 
-                # soft shadow for visual depth and clarity
                 shadow = patches.FancyBboxPatch(
-                    (x_coord - width / 2 + 0.05, y_coord - height / 2 - 0.05),
+                    (x_coord - width / 2 + 0.04, y_coord - height / 2 - 0.04),
                     width,
                     height,
                     boxstyle="round,pad=0.04,rounding_size=0.12",
@@ -937,7 +1148,7 @@ class MatplotlibPetriNetRenderer(BasePetriNetRenderer):
         axis.legend(
             handles=legend_items,
             loc="lower center",
-            bbox_to_anchor=(0.5, -0.06),
+            bbox_to_anchor=(0.5, -0.05),
             ncol=6,
             frameon=True,
             facecolor="white",
@@ -963,7 +1174,6 @@ class PetriNetRendererFactory:
         if preferred == "matplotlib":
             return matplotlib_renderer
 
-        # auto mode: prefer pm4py graphviz when installed, else use built-in layered renderer
         if graphviz_renderer.is_available():
             return graphviz_renderer
         return matplotlib_renderer

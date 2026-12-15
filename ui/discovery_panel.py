@@ -514,7 +514,7 @@ class DiscoveryPanel(BasePanel):
             self._cleanup_temp_image()
             self._temp_image_path = png_path
             self._pil_image = Image.open(png_path).copy()
-            self._fit_image_to_canvas()
+            self._set_initial_readable_zoom()
             self._app.set_status(f"Re-rendered diagram using {renderer_name}.")
 
         self._app.run_process_task(
@@ -630,7 +630,7 @@ class DiscoveryPanel(BasePanel):
         )
 
         self._pil_image = Image.open(png_path).copy()
-        self._fit_image_to_canvas()
+        self._set_initial_readable_zoom()
 
     def _run_compare_all_miners(self):
         if self._event_log is None:
@@ -1036,6 +1036,19 @@ class DiscoveryPanel(BasePanel):
             return
         self._cancel_zoom_jobs()
         self._zoom_level = 1.0
+        self._render_canvas_image(high_quality=True)
+
+    def _set_initial_readable_zoom(self):
+        """open large diagrams at a readable zoom (at least 55%) ready to pan, or fit if smaller."""
+        if self._pil_image is None:
+            return
+        self._cancel_zoom_jobs()
+        self.update_idletasks()
+        canvas_w = max(self._canvas.winfo_width() - 24, 300)
+        canvas_h = max(self._canvas.winfo_height() - 24, 240)
+        img_w, img_h = self._pil_image.size
+        fit_scale = min(canvas_w / img_w, canvas_h / img_h, 1.0)
+        self._zoom_level = min(1.0, max(fit_scale, 0.55))
         self._render_canvas_image(high_quality=True)
 
     def _fit_image_to_canvas(self):
