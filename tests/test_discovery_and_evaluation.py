@@ -200,3 +200,58 @@ def test_slim_dataframe_and_discovery_worker_jobs():
     assert len(entries) == 3
     assert os.path.exists(first_png)
     os.remove(first_png)
+
+
+def test_single_pass_tbr_matches_pm4py_defaults():
+    import pm4py
+
+    event_log = _build_sepsis_like_log()
+    disc_res = InductiveProcessMiner(noise_threshold=0.0).discover(event_log)
+    slim_df = event_log.get_slim_dataframe()
+    pm4py_log = pm4py.convert_to_event_log(slim_df, case_id_key=event_log.get_case_column())
+
+    net = disc_res.get_petri_net()
+    im = disc_res.get_initial_marking()
+    fm = disc_res.get_final_marking()
+
+    ref_fit = pm4py.fitness_token_based_replay(
+        pm4py_log,
+        net,
+        im,
+        fm,
+        activity_key=event_log.get_activity_column(),
+        timestamp_key=event_log.get_timestamp_column(),
+        case_id_key=event_log.get_case_column(),
+    )["log_fitness"]
+    ref_gen = pm4py.generalization_tbr(
+        pm4py_log,
+        net,
+        im,
+        fm,
+        activity_key=event_log.get_activity_column(),
+        timestamp_key=event_log.get_timestamp_column(),
+        case_id_key=event_log.get_case_column(),
+    )
+
+    metrics = PetriNetEvaluator().evaluate_quality(event_log, disc_res)
+    assert metrics.get_fitness() == pytest.approx(float(ref_fit), abs=1e-6)
+    assert metrics.get_generalization() == pytest.approx(float(ref_gen), abs=1e-6)
+
+
+def test_fast_eval_skips_precision_on_unsound_net():
+    from models.discovery_result import SoundnessResult
+
+    event_log = _build_sepsis_like_log()
+    disc_res = AlphaProcessMiner().discover(event_log)
+    disc_res.set_soundness_result(SoundnessResult(status_label="Not Sound", is_sound=False))
+
+    metrics = PetriNetEvaluator().evaluate_quality(
+        event_log,
+        disc_res,
+        skip_precision_if_unsound=True,
+    )
+    assert metrics.get_fitness() is not None
+    assert metrics.get_precision() is None
+    assert "Fast Eval" in metrics.format_metric("precision")
+    assert metrics.get_generalization() is not None
+    assert metrics.get_simplicity() is not None

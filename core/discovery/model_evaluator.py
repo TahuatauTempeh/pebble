@@ -108,6 +108,7 @@ class PetriNetEvaluator:
         discovery_result,
         status_callback=None,
         timeout_seconds=45,
+        skip_precision_if_unsound=False,
     ):
         """compute fitness, precision, generalization, and simplicity with pm4py defaults."""
         slim_df = event_log.get_slim_dataframe()
@@ -119,6 +120,7 @@ class PetriNetEvaluator:
             discovery_result=discovery_result,
             status_callback=status_callback,
             timeout_seconds=timeout_seconds,
+            skip_precision_if_unsound=skip_precision_if_unsound,
         )
 
     def evaluate_quality_on_slim_df(
@@ -131,6 +133,7 @@ class PetriNetEvaluator:
         status_callback=None,
         pm4py_event_log=None,
         timeout_seconds=45,
+        skip_precision_if_unsound=False,
     ):
         """evaluate quality metrics using a slim DataFrame or pre-converted PM4Py EventLog."""
         import pm4py
@@ -161,60 +164,50 @@ class PetriNetEvaluator:
         simplicity_value = None
         errors = {}
 
-        # 1. fitness (token-based replay -> log_fitness)
-        self._report(status_callback, f"Evaluating fitness (token-based replay){timeout_hint}...")
-        try:
-            with _metric_timeout(timeout_seconds):
-                fitness_output = pm4py.fitness_token_based_replay(
-                    eval_log,
-                    petri_net,
-                    initial_marking,
-                    final_marking,
-                    activity_key=activity_column,
-                    timestamp_key=timestamp_column,
-                    case_id_key=case_column,
-                )
-            if isinstance(fitness_output, dict) and "log_fitness" in fitness_output:
-                fitness_value = float(fitness_output["log_fitness"])
-                fitness_details = dict(fitness_output)
-            else:
-                fitness_value = float(fitness_output)
-        except Exception as error:
-            errors["fitness"] = str(error)
+        # 1 & 2. fitness + generalization via a single token-based replay pass
+        (
+            fitness_value,
+            fitness_details,
+            generalization_value,
+        ) = self._evaluate_fitness_and_generalization(
+            eval_log=eval_log,
+            petri_net=petri_net,
+            initial_marking=initial_marking,
+            final_marking=final_marking,
+            activity_column=activity_column,
+            timestamp_column=timestamp_column,
+            case_column=case_column,
+            status_callback=status_callback,
+            timeout_hint=timeout_hint,
+            timeout_seconds=timeout_seconds,
+            errors=errors,
+        )
 
-        # 2. precision (token-based replay)
-        self._report(status_callback, f"Evaluating precision (token-based replay){timeout_hint}...")
-        try:
-            with _metric_timeout(timeout_seconds):
-                precision_output = pm4py.precision_token_based_replay(
-                    eval_log,
-                    petri_net,
-                    initial_marking,
-                    final_marking,
-                    activity_key=activity_column,
-                    timestamp_key=timestamp_column,
-                    case_id_key=case_column,
-                )
-            precision_value = float(precision_output)
-        except Exception as error:
-            errors["precision"] = str(error)
-
-        # 3. generalization (tbr)
-        self._report(status_callback, f"Evaluating generalization (TBR){timeout_hint}...")
-        try:
-            with _metric_timeout(timeout_seconds):
-                generalization_output = pm4py.generalization_tbr(
-                    eval_log,
-                    petri_net,
-                    initial_marking,
-                    final_marking,
-                    activity_key=activity_column,
-                    timestamp_key=timestamp_column,
-                    case_id_key=case_column,
-                )
-            generalization_value = float(generalization_output)
-        except Exception as error:
-            errors["generalization"] = str(error)
+        # 3. precision (token-based replay; optionally skipped on unsound nets in Fast Eval)
+        soundness_res = discovery_result.get_soundness_result()
+        if (
+            skip_precision_if_unsound
+            and soundness_res is not None
+            and soundness_res.get_is_sound() is False
+        ):
+            self._report(status_callback, "Skipping precision on unsound net (Fast Eval)...")
+            errors["precision"] = "Skipped (unsound net — Fast Eval)"
+        else:
+            self._report(status_callback, f"Evaluating precision (token-based replay){timeout_hint}...")
+            try:
+                with _metric_timeout(timeout_seconds):
+                    precision_output = pm4py.precision_token_based_replay(
+                        eval_log,
+                        petri_net,
+                        initial_marking,
+                        final_marking,
+                        activity_key=activity_column,
+                        timestamp_key=timestamp_column,
+                        case_id_key=case_column,
+                    )
+                precision_value = float(precision_output)
+            except Exception as error:
+                errors["precision"] = str(error)
 
         # 4. simplicity
         self._report(status_callback, f"Evaluating simplicity{timeout_hint}...")
@@ -239,6 +232,108 @@ class PetriNetEvaluator:
         )
         discovery_result.set_quality_metrics(quality_metrics)
         return quality_metrics
+
+    def _evaluate_fitness_and_generalization(
+        self,
+        eval_log,
+        petri_net,
+        initial_marking,
+        final_marking,
+        activity_column,
+        timestamp_column,
+        case_column,
+        status_callback,
+        timeout_hint,
+        timeout_seconds,
+        errors,
+    ):
+        """compute fitness and generalization from one TBR replay pass, with fallback."""
+        import pm4py
+
+        fitness_value = None
+        fitness_details = {}
+        generalization_value = None
+
+        try:
+            from pm4py.algo.conformance.tokenreplay import algorithm as token_replay
+            from pm4py.algo.conformance.tokenreplay.variants import token_replay as tbr_variant
+            from pm4py.algo.evaluation.generalization.variants import token_based as gen_tbr
+            from pm4py.algo.evaluation.replay_fitness.variants import token_replay as rf_tbr
+
+            tbr_params = {
+                tbr_variant.Parameters.ACTIVITY_KEY: activity_column,
+                tbr_variant.Parameters.CONSIDER_REMAINING_IN_FITNESS: True,
+                tbr_variant.Parameters.SHOW_PROGRESS_BAR: False,
+                tbr_variant.Parameters.CASE_ID_KEY: case_column,
+            }
+            self._report(
+                status_callback,
+                f"Evaluating fitness & generalization (single-pass TBR){timeout_hint}...",
+            )
+            with _metric_timeout(timeout_seconds):
+                aligned_traces = token_replay.apply(
+                    eval_log,
+                    petri_net,
+                    initial_marking,
+                    final_marking,
+                    parameters=tbr_params,
+                )
+                fitness_output = rf_tbr.evaluate(aligned_traces)
+                generalization_value = float(
+                    gen_tbr.get_generalization(petri_net, aligned_traces)
+                )
+
+            if isinstance(fitness_output, dict) and "log_fitness" in fitness_output:
+                fitness_value = float(fitness_output["log_fitness"])
+                fitness_details = dict(fitness_output)
+            else:
+                fitness_value = float(fitness_output)
+            return fitness_value, fitness_details, generalization_value
+        except ImportError:
+            pass
+        except Exception as error:
+            errors["fitness"] = str(error)
+            errors["generalization"] = str(error)
+            return fitness_value, fitness_details, generalization_value
+
+        # fallback if internal PM4Py modules are unavailable
+        self._report(status_callback, f"Evaluating fitness (token-based replay){timeout_hint}...")
+        try:
+            with _metric_timeout(timeout_seconds):
+                fitness_output = pm4py.fitness_token_based_replay(
+                    eval_log,
+                    petri_net,
+                    initial_marking,
+                    final_marking,
+                    activity_key=activity_column,
+                    timestamp_key=timestamp_column,
+                    case_id_key=case_column,
+                )
+            if isinstance(fitness_output, dict) and "log_fitness" in fitness_output:
+                fitness_value = float(fitness_output["log_fitness"])
+                fitness_details = dict(fitness_output)
+            else:
+                fitness_value = float(fitness_output)
+        except Exception as error:
+            errors["fitness"] = str(error)
+
+        self._report(status_callback, f"Evaluating generalization (TBR){timeout_hint}...")
+        try:
+            with _metric_timeout(timeout_seconds):
+                generalization_output = pm4py.generalization_tbr(
+                    eval_log,
+                    petri_net,
+                    initial_marking,
+                    final_marking,
+                    activity_key=activity_column,
+                    timestamp_key=timestamp_column,
+                    case_id_key=case_column,
+                )
+            generalization_value = float(generalization_output)
+        except Exception as error:
+            errors["generalization"] = str(error)
+
+        return fitness_value, fitness_details, generalization_value
 
     @staticmethod
     def _extract_diagnostics(diagnostics_dict):

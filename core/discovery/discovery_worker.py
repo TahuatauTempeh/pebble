@@ -1,6 +1,7 @@
 # top-level pickleable worker functions for multiprocessing process discovery & evaluation
 # runs pm4py computations in an isolated child process so the tkinter gui never freezes
 
+import gc
 import os
 import tempfile
 import time
@@ -108,6 +109,7 @@ def run_evaluation_job(
     timestamp_col,
     discovery_result,
     timeout_seconds=45,
+    skip_precision_if_unsound=False,
 ):
     """evaluate soundness and all 4 quality dimensions in a child process."""
     evaluator = PetriNetEvaluator()
@@ -124,6 +126,7 @@ def run_evaluation_job(
         discovery_result=discovery_result,
         status_callback=status_callback,
         timeout_seconds=timeout_seconds,
+        skip_precision_if_unsound=skip_precision_if_unsound,
     )
     return soundness, metrics
 
@@ -140,6 +143,7 @@ def run_compare_all_job(
     renderer_pref,
     rankdir,
     timeout_seconds=45,
+    skip_precision_if_unsound=False,
 ):
     """discover and evaluate Alpha, Heuristics, and Inductive miners in a child process."""
     evaluator = PetriNetEvaluator()
@@ -187,8 +191,10 @@ def run_compare_all_job(
             status_callback=forward_metric_status,
             pm4py_event_log=pm4py_event_log,
             timeout_seconds=timeout_seconds,
+            skip_precision_if_unsound=skip_precision_if_unsound,
         )
         comparison_entries.append((discovery_result, soundness, metrics))
+        gc.collect()
 
     # render only the first model upfront; render others lazily on row click
     status_callback("Rendering first model preview...")

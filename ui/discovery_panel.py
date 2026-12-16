@@ -53,7 +53,8 @@ class DiscoveryPanel(BasePanel):
         self._noise_threshold_var = tk.StringVar(value="0.0")
         self._scope_var = tk.StringVar(value="Full Event Log")
         self._subset_size_var = tk.StringVar(value="200")
-        self._timeout_var = tk.StringVar(value="45")
+        self._timeout_var = tk.StringVar(value="20")
+        self._fast_eval_var = tk.BooleanVar(value=True)
         self._renderer_var = tk.StringVar(value="Auto")
         self._layout_dir_var = tk.StringVar(value="Left-to-Right (LR)")
 
@@ -196,7 +197,12 @@ class DiscoveryPanel(BasePanel):
             text="Export Metrics CSV",
             style="Secondary.TButton",
             command=self._export_metrics_csv,
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 12))
+        ttk.Checkbutton(
+            btn_bar,
+            text="Fast Eval (cooler)",
+            variable=self._fast_eval_var,
+        ).pack(side="left", padx=(0, 8))
         ttk.Button(
             btn_bar,
             text="Clear Model",
@@ -745,6 +751,7 @@ class DiscoveryPanel(BasePanel):
                 self._get_renderer_pref(),
                 self._get_rankdir(),
                 timeout_seconds,
+                bool(self._fast_eval_var.get()),
             ),
             on_success=on_success,
             on_error=on_error,
@@ -826,7 +833,15 @@ class DiscoveryPanel(BasePanel):
 
         self._app.run_process_task(
             worker_fn=run_evaluation_job,
-            args=(slim_df, case_col, activity_col, timestamp_col, discovery_result, timeout_seconds),
+            args=(
+                slim_df,
+                case_col,
+                activity_col,
+                timestamp_col,
+                discovery_result,
+                timeout_seconds,
+                bool(self._fast_eval_var.get()),
+            ),
             on_success=on_success,
             on_error=on_error,
             on_cancelled=on_cancelled,

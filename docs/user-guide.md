@@ -53,4 +53,5 @@ Search cases across the full active log or latest analysis results, inspect the 
 ## 4. Discovery
 
 - **Algorithms**: Discover Petri nets using **Alpha Miner**, **Heuristics Miner**, or **Inductive Miner**, or click **Compare All 3 Miners** for a side-by-side table showing Places, **Visible** and **Silent** transitions, Arcs, Soundness, Fitness, Precision, Generalization, and Simplicity.
+- **Fast Eval & Cool Execution**: **Fast Eval (cooler)** is enabled by default with a `20s` per-metric timeout. Fitness and generalization share a single token-based replay pass, background worker processes run at lowered CPU priority, and precision is skipped automatically on unsound models (uncheck **Fast Eval (cooler)** if you want to attempt precision on unsound nets).
 - **Interactive Viewer**: Zoom with buttons or scroll wheel/trackpad, drag to pan, switch `Left-to-Right (LR)` or `Top-to-Bottom (TB)` layout, pick `Auto`, `PM4Py Graphviz`, or `Built-in Layered` rendering, and export **PNG**, **SVG**, or **Metrics CSV**.

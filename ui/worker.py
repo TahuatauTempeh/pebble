@@ -2,12 +2,18 @@
 # in separate spawned processes so the tkinter GUI stays 100% responsive and cancellable
 
 import multiprocessing
+import os
 import queue
 import threading
 
 
 def _process_entry_point(result_queue, worker_fn, args):
     """top-level entrypoint executed inside the spawned child process."""
+    try:
+        os.nice(10)
+    except (AttributeError, OSError):
+        pass
+
     def send_status(message):
         try:
             result_queue.put(("status", str(message)))
