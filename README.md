@@ -18,7 +18,7 @@ The codebase is split into clean, single-responsibility modules demonstrating al
   - `BaseExporter` (`core/exporter.py`) defines `.csv` and `.xes`/`.xes.gz` export behavior.
   - `BasePanel` (`ui/base_panel.py`) defines the tab panel interface (`get_tab_title`, `on_log_loaded`, `reset_view`).
 - **Inheritance**:
-  - `AllCasesAnalyzer`, `ContainsActivityAnalyzer`, `NotContainsActivityAnalyzer`, `EndpointActivityAnalyzer`, `RepeatedActivityAnalyzer`, `EventuallyFollowsAnalyzer`, `DateRangeAnalyzer`, `ActivityDurationAnalyzer`, and `CaseDurationThresholdAnalyzer` inherit from `BaseCaseAnalyzer`.
+  - `AllCasesAnalyzer`, `ContainsActivityAnalyzer`, `NotContainsActivityAnalyzer`, `EndpointActivityAnalyzer`, `RepeatedActivityAnalyzer`, `EventuallyFollowsAnalyzer`, `DateRangeAnalyzer`, `ActivityDurationAnalyzer`, `CaseDurationThresholdAnalyzer`, `EventActivityFilterAnalyzer`, `LifecycleFilterAnalyzer`, `AttributeFilterAnalyzer`, and `TopVariantsAnalyzer` inherit from `BaseCaseAnalyzer`.
   - `SameResourceAnalyzer` inherits from `RepeatedActivityAnalyzer` (multilevel inheritance), reusing `_select_target_events()` before applying same-resource grouping and empty-resource exclusion.
   - `AlphaProcessMiner`, `HeuristicsProcessMiner`, and `InductiveProcessMiner` inherit from `BaseProcessMiner`.
   - `GraphvizPetriNetRenderer` and `MatplotlibPetriNetRenderer` inherit from `BasePetriNetRenderer`.
@@ -58,6 +58,10 @@ Data Mining Kelompok/
 │   │   ├── date_range_analyzer.py
 │   │   ├── activity_duration_analyzer.py
 │   │   ├── case_duration_threshold_analyzer.py
+│   │   ├── event_activity_filter_analyzer.py
+│   │   ├── lifecycle_filter_analyzer.py
+│   │   ├── attribute_filter_analyzer.py
+│   │   ├── top_variants_analyzer.py
 │   │   └── preset_factory.py            # Optional one-click FBPM Ch.11 presets
 │   └── discovery/                       # Process discovery, evaluation & rendering
 │       ├── base_miner.py
@@ -108,9 +112,9 @@ Data Mining Kelompok/
 1. **Import XES / .GZ:** Click **Import XES / .GZ...** in the top header and pick any `.xes` or `.xes.gz` event log.
 2. **Tab 1 — Overview & Log Status:** View total cases, total events, unique activities, **unique case variants**, **longest/shortest case IDs & variants**, activity frequencies, sortable case durations, ranked variant sequences, and detected attributes.
 3. **Tab 2 — Case Query & Analysis:**
-   - Build general-purpose queries on **any dataset**: `All Cases`, `Contains Activity`, `Does Not Contain Activity`, `Endpoint Activity`, `Repeated Activity`, `Same Resource`, `Eventually Follows`, `Date / Timeframe Filter`, `Activity-to-Activity Duration (A -> B)` (with optional `<= / < / >= / >` threshold in days), and `Case Duration Threshold`.
-   - Click **Use as Active Log** to chain filters or run discovery directly on a sublog (with **Restore Original Log** in the header), or click **Export Sublog (.xes / .gz)** to save it to disk.
+   - Build general-purpose queries on **any dataset**: `All Cases`, `Contains Activity`, `Does Not Contain Activity`, `Endpoint Activity (First / Last / Both)`, `Repeated Activity`, `Same Resource`, `Eventually Follows`, `Date / Timeframe Filter` (with **original log timezone** preservation + UTC toggle and `cases_with_events` mode), `Activity-to-Activity Duration (A -> B)` (with optional `<= / < / >= / >` threshold in days), `Case Duration Threshold`, `Event Activity Filter (Prefix / Contains / Suffix / Exact)`, `Lifecycle Filter (Transitions)` (including disappeared-activity tracking), `Attribute Filter (Numeric Range / Equals / Contains)`, and `Top-K Frequent Variants`.
+   - Inspect **Filtered Events**, **Unique Activities**, **Matched Cases**, **Event Evidence**, and the paginated **Filtered Event Log** preview tab, or click **Use as Active Log** / **Export Sublog (.xes / .gz)** to chain and save sublogs.
 4. **Tab 3 — Case Explorer:** Search any case ID (across the active log or latest analysis) to inspect its ordered trace, variant, cycle time, and highlighted matching evidence.
 5. **Tab 4 — Process Discovery & Evaluation:**
-   - Run **Alpha Miner**, **Heuristics Miner**, or **Inductive Miner**, or click **Compare All 3 Miners** to compute a side-by-side comparison table of **Fitness**, **Precision**, **Generalization**, **Simplicity**, and **Soundness**.
+   - Run **Alpha Miner**, **Heuristics Miner**, or **Inductive Miner**, or click **Compare All 3 Miners** to compute a side-by-side comparison table showing **Places**, **Visible** and **Silent** transitions, **Arcs**, **Soundness**, **Fitness**, **Precision**, **Generalization**, and **Simplicity**.
    - Zoom/pan/fit the rendered Petri net (scroll wheel, trackpad, or buttons), switch LR/TB layout, and export **PNG**, **SVG**, or **Metrics CSV**.

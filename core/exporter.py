@@ -74,6 +74,8 @@ class DiscoveryMetricsCsvExporter(BaseExporter):
                 "PM4Py Version": discovery_result.get_pm4py_version(),
                 "Places": discovery_result.get_place_count(),
                 "Transitions": discovery_result.get_transition_count(),
+                "Visible Transitions": discovery_result.get_visible_transition_count(),
+                "Silent Transitions": discovery_result.get_silent_transition_count(),
                 "Arcs": discovery_result.get_arc_count(),
                 "Soundness": soundness.get_status_label() if soundness else "Not evaluated",
                 "Fitness (log_fitness)": metrics.format_metric("fitness") if metrics else "Not evaluated",
@@ -99,10 +101,16 @@ class XesSublogExporter(BaseExporter):
         target_path = self._prepare_output_path(output_path)
         dataframe = data.get_dataframe()
         order_col = data.get_order_column()
+        local_ts_col = data.get_local_timestamp_column()
         case_col = data.get_case_column()
 
-        if order_col and order_col in dataframe.columns:
-            export_df = dataframe.drop(columns=[order_col]).copy()
+        drop_columns = [
+            col
+            for col in (order_col, local_ts_col)
+            if col and col in dataframe.columns
+        ]
+        if drop_columns:
+            export_df = dataframe.drop(columns=drop_columns).copy()
         else:
             export_df = dataframe.copy()
 

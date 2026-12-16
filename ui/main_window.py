@@ -86,7 +86,7 @@ class ProcessMiningApp:
         self._open_btn = ttk.Button(
             header_actions,
             text="Import XES / .GZ...",
-            style="Primary.TButton",
+            style="HeaderPrimary.TButton",
             command=self._prompt_open_xes,
         )
         self._open_btn.pack(side="left", padx=(0, 8))
@@ -94,7 +94,7 @@ class ProcessMiningApp:
         self._restore_btn = ttk.Button(
             header_actions,
             text="Restore Original Log",
-            style="Secondary.TButton",
+            style="HeaderSecondary.TButton",
             command=self._restore_original_log,
             state="disabled",
         )
@@ -103,7 +103,7 @@ class ProcessMiningApp:
         ttk.Button(
             header_actions,
             text="About / Versions",
-            style="Secondary.TButton",
+            style="HeaderSecondary.TButton",
             command=self._show_about_dialog,
         ).pack(side="left")
 
@@ -138,7 +138,7 @@ class ProcessMiningApp:
         self._cancel_btn = ttk.Button(
             status_bar,
             text="Cancel",
-            style="Secondary.TButton",
+            style="AppSecondary.TButton",
             command=self._cancel_active_process,
             state="disabled",
         )

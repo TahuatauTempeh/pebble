@@ -377,7 +377,8 @@ class DiscoveryPanel(BasePanel):
                 "parameters",
                 "discovery_s",
                 "places",
-                "transitions",
+                "visible_transitions",
+                "silent_transitions",
                 "arcs",
                 "soundness",
                 "fitness",
@@ -390,7 +391,8 @@ class DiscoveryPanel(BasePanel):
                 "Parameters",
                 "Time (s)",
                 "Places",
-                "Trans.",
+                "Visible",
+                "Silent",
                 "Arcs",
                 "Soundness",
                 "Fitness",
@@ -398,7 +400,7 @@ class DiscoveryPanel(BasePanel):
                 "Generalization",
                 "Simplicity",
             ),
-            column_widths=(130, 175, 70, 60, 60, 55, 85, 90, 90, 100, 90),
+            column_widths=(125, 165, 65, 55, 55, 55, 55, 85, 85, 85, 95, 85),
         )
         compare_container.grid(row=1, column=0, sticky="nsew")
         self._compare_tree.bind("<<TreeviewSelect>>", self._on_compare_row_selected)
@@ -688,7 +690,8 @@ class DiscoveryPanel(BasePanel):
                         str(disc_res.get_parameters()),
                         f"{disc_res.get_discovery_seconds():.4f}",
                         disc_res.get_place_count(),
-                        disc_res.get_transition_count(),
+                        disc_res.get_visible_transition_count(),
+                        disc_res.get_silent_transition_count(),
                         disc_res.get_arc_count(),
                         soundness.get_status_label(),
                         metrics.format_metric("fitness"),

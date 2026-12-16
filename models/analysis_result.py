@@ -22,6 +22,8 @@ class AnalysisResult:
         unique_variant_count=0,
         sublog_override=None,
         duration_metric_label="Cycle Time",
+        matched_event_count=0,
+        unique_activity_count=0,
     ):
         # attributes
         self._analysis_title = analysis_title
@@ -37,6 +39,8 @@ class AnalysisResult:
         self._unique_variant_count = int(unique_variant_count)
         self._sublog_override = sublog_override
         self._duration_metric_label = duration_metric_label
+        self._matched_event_count = int(matched_event_count)
+        self._unique_activity_count = int(unique_activity_count)
         self._evidence_by_case = None
 
     # getters
@@ -68,6 +72,12 @@ class AnalysisResult:
 
     def get_unique_variant_count(self):
         return self._unique_variant_count
+
+    def get_matched_event_count(self):
+        return self._matched_event_count
+
+    def get_unique_activity_count(self):
+        return self._unique_activity_count
 
     def get_sublog_override(self):
         return self._sublog_override
@@ -128,6 +138,8 @@ class AnalysisResult:
             "Matched Cases": self._matched_case_count,
             "Total Cases (Denominator)": self._total_case_count,
             "Percentage (%)": round(self.get_percentage(), 4),
+            "Filtered Events": self._matched_event_count,
+            "Unique Activities": self._unique_activity_count,
             "Unique Variants": self._unique_variant_count,
             "Duration Metric": self._duration_metric_label,
             "Mean Duration (days)": mean_display,

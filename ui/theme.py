@@ -37,13 +37,14 @@ class AppTheme:
         root,
         fill_color,
         outline_color=None,
-        width=64,
+        bg_color=(0, 0, 0, 0),
+        width=76,
         height=34,
-        radius=9,
+        radius=16,
     ):
-        """render a 2x supersampled anti-aliased rounded button sprite for 9-slice ttk styling."""
+        """render a 2x supersampled anti-aliased pill button sprite for 9-slice ttk styling."""
         scale = 2
-        img = Image.new("RGBA", (width * scale, height * scale), (0, 0, 0, 0))
+        img = Image.new("RGBA", (width * scale, height * scale), bg_color)
         draw = ImageDraw.Draw(img)
 
         inset = 1 * scale
@@ -59,8 +60,79 @@ class AppTheme:
         return ImageTk.PhotoImage(resized, master=root)
 
     @classmethod
+    def _register_rounded_button_style(
+        cls,
+        root,
+        style,
+        style_name,
+        elem_name,
+        imgs,
+        container_bg,
+        pad,
+        fg_normal,
+        fg_disabled,
+        font,
+    ):
+        """register one flat, outline-free 9-slice pill button style."""
+        root._theme_images.extend(imgs.values())
+        try:
+            style.element_create(
+                elem_name,
+                "image",
+                imgs["normal"],
+                ("disabled", imgs["disabled"]),
+                ("pressed", imgs["pressed"]),
+                ("active", imgs["active"]),
+                border=(17, 16, 17, 16),
+                padding=pad,
+                sticky="nsew",
+            )
+        except tk.TclError:
+            pass
+
+        style.layout(
+            style_name,
+            [
+                (
+                    elem_name,
+                    {
+                        "sticky": "nsew",
+                        "children": [("Button.label", {"sticky": "nsew"})],
+                    },
+                )
+            ],
+        )
+        style.configure(
+            style_name,
+            foreground=fg_normal,
+            font=font,
+            padding=0,
+            borderwidth=0,
+            relief="flat",
+            focusthickness=0,
+            focuscolor=container_bg,
+            background=container_bg,
+            bordercolor=container_bg,
+            lightcolor=container_bg,
+            darkcolor=container_bg,
+            anchor="center",
+        )
+        style.map(
+            style_name,
+            foreground=[("disabled", fg_disabled)],
+            background=[
+                ("active", container_bg),
+                ("pressed", container_bg),
+                ("disabled", container_bg),
+            ],
+            relief=[("pressed", "flat"), ("active", "flat")],
+        )
+
+    @classmethod
     def _apply_rounded_button_styles(cls, root, style):
-        """register smooth 9-slice rounded button layouts for Primary.TButton and Secondary.TButton."""
+        """register smooth pill-shaped button layouts without outer square frames."""
+        root._theme_images = []
+
         primary_imgs = {
             "normal": cls._create_rounded_button_image(root, "#2563EB"),
             "active": cls._create_rounded_button_image(root, "#1D4ED8"),
@@ -73,52 +145,41 @@ class AppTheme:
             "pressed": cls._create_rounded_button_image(root, "#94A3B8", outline_color="#64748B"),
             "disabled": cls._create_rounded_button_image(root, "#F1F5F9", outline_color="#E2E8F0"),
         }
+        header_primary_imgs = {
+            "normal": cls._create_rounded_button_image(root, "#2563EB", bg_color=cls.BG_HEADER),
+            "active": cls._create_rounded_button_image(root, "#3B82F6", bg_color=cls.BG_HEADER),
+            "pressed": cls._create_rounded_button_image(root, "#1D4ED8", bg_color=cls.BG_HEADER),
+            "disabled": cls._create_rounded_button_image(root, "#475569", bg_color=cls.BG_HEADER),
+        }
+        header_secondary_imgs = {
+            "normal": cls._create_rounded_button_image(root, "#E2E8F0", bg_color=cls.BG_HEADER),
+            "active": cls._create_rounded_button_image(root, "#CBD5E1", bg_color=cls.BG_HEADER),
+            "pressed": cls._create_rounded_button_image(root, "#94A3B8", bg_color=cls.BG_HEADER),
+            "disabled": cls._create_rounded_button_image(root, "#334155", bg_color=cls.BG_HEADER),
+        }
 
-        # keep references on root so PhotoImages are never garbage collected
-        root._theme_images = list(primary_imgs.values()) + list(secondary_imgs.values())
+        bold_font = (cls.FONT_FAMILY, 10, "bold")
+        regular_font = (cls.FONT_FAMILY, 10)
 
-        for elem_name, imgs, pad in (
-            ("RoundedPrimary.bg", primary_imgs, (12, 6)),
-            ("RoundedSecondary.bg", secondary_imgs, (10, 5)),
-        ):
-            try:
-                style.element_create(
-                    elem_name,
-                    "image",
-                    imgs["normal"],
-                    ("disabled", imgs["disabled"]),
-                    ("pressed", imgs["pressed"]),
-                    ("active", imgs["active"]),
-                    border=10,
-                    padding=pad,
-                    sticky="nsew",
-                )
-            except tk.TclError:
-                pass
-
-        style.layout(
-            "Primary.TButton",
-            [
-                (
-                    "RoundedPrimary.bg",
-                    {
-                        "sticky": "nsew",
-                        "children": [("Button.label", {"sticky": "nsew"})],
-                    },
-                )
-            ],
+        cls._register_rounded_button_style(
+            root, style, "Primary.TButton", "RoundedPrimary.bg",
+            primary_imgs, cls.BG_CARD, (14, 6), "white", "#E2E8F0", bold_font,
         )
-        style.layout(
-            "Secondary.TButton",
-            [
-                (
-                    "RoundedSecondary.bg",
-                    {
-                        "sticky": "nsew",
-                        "children": [("Button.label", {"sticky": "nsew"})],
-                    },
-                )
-            ],
+        cls._register_rounded_button_style(
+            root, style, "Secondary.TButton", "RoundedSecondary.bg",
+            secondary_imgs, cls.BG_CARD, (12, 5), cls.TEXT_PRIMARY, "#94A3B8", regular_font,
+        )
+        cls._register_rounded_button_style(
+            root, style, "AppSecondary.TButton", "RoundedAppSecondary.bg",
+            secondary_imgs, cls.BG_APP, (12, 5), cls.TEXT_PRIMARY, "#94A3B8", regular_font,
+        )
+        cls._register_rounded_button_style(
+            root, style, "HeaderPrimary.TButton", "RoundedHeaderPrimary.bg",
+            header_primary_imgs, cls.BG_HEADER, (14, 6), "white", "#CBD5E1", bold_font,
+        )
+        cls._register_rounded_button_style(
+            root, style, "HeaderSecondary.TButton", "RoundedHeaderSecondary.bg",
+            header_secondary_imgs, cls.BG_HEADER, (12, 5), cls.TEXT_PRIMARY, "#94A3B8", regular_font,
         )
 
     @classmethod
@@ -190,33 +251,14 @@ class AppTheme:
             font=(cls.FONT_FAMILY, 9),
         )
 
+        style.configure(
+            "TButton",
+            relief="flat",
+            borderwidth=0,
+            focusthickness=0,
+            padding=0,
+        )
         cls._apply_rounded_button_styles(root, style)
-
-        style.configure(
-            "Primary.TButton",
-            foreground="white",
-            font=(cls.FONT_FAMILY, 10, "bold"),
-            padding=(12, 6),
-            borderwidth=0,
-            anchor="center",
-        )
-        style.map(
-            "Primary.TButton",
-            foreground=[("disabled", "#E2E8F0")],
-        )
-
-        style.configure(
-            "Secondary.TButton",
-            foreground=cls.TEXT_PRIMARY,
-            font=(cls.FONT_FAMILY, 10),
-            padding=(10, 5),
-            borderwidth=0,
-            anchor="center",
-        )
-        style.map(
-            "Secondary.TButton",
-            foreground=[("disabled", "#94A3B8")],
-        )
 
         style.configure(
             "TNotebook",

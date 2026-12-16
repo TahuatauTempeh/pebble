@@ -4,8 +4,15 @@ import pandas as pd
 import pytest
 
 from core.analyzers.all_cases_analyzer import AllCasesAnalyzer
+from core.analyzers.date_range_analyzer import DateRangeAnalyzer
 from core.case_explorer import CaseExplorerService
-from core.exporter import CaseListCsvExporter, SummaryCsvExporter, XesSublogExporter
+from core.discovery.inductive_miner import InductiveProcessMiner
+from core.exporter import (
+    CaseListCsvExporter,
+    DiscoveryMetricsCsvExporter,
+    SummaryCsvExporter,
+    XesSublogExporter,
+)
 from core.log_loader import EventLogLoader
 from core.log_overview import LogOverviewCalculator
 from tests.synthetic_log_builder import SyntheticLogBuilder
@@ -126,3 +133,68 @@ def test_csv_and_xes_sublog_exporters_write_valid_files(tmp_path):
     assert reloaded_xes.get_total_events() == 2
     assert reloaded_gz.get_total_cases() == 1
     assert reloaded_gz.get_total_events() == 2
+    assert reloaded_xes.get_local_timestamp_column() not in reloaded_xes.get_available_columns()
+
+
+def test_raw_xes_preserves_original_timezone_across_midnight(tmp_path):
+    """ensure EventLogLoader extracts raw XML wall-clock offsets before PM4Py UTC conversion."""
+    xes_content = """<?xml version="1.0" encoding="UTF-8" ?>
+<log xes.version="1.0" xes.features="nested-attributes" xmlns="http://www.xes-standard.org/">
+  <trace>
+    <string key="concept:name" value="T_MIDNIGHT"/>
+    <event>
+      <string key="concept:name" value="Start"/>
+      <date key="time:timestamp" value="2011-11-01T00:30:00.000+01:00"/>
+    </event>
+    <event>
+      <date value="2011-11-30T23:45:00+01:00" key="time:timestamp"/>
+      <string key="concept:name" value="Complete"/>
+    </event>
+  </trace>
+</log>
+"""
+    xes_path = str(tmp_path / "tz_offset.xes")
+    with open(xes_path, "w", encoding="utf-8") as handle:
+        handle.write(xes_content)
+
+    event_log = EventLogLoader().load_from_file(xes_path)
+    assert "+01:00" in event_log.get_detected_timezones()
+    assert event_log.has_local_timestamps() is True
+
+    # November window in original +01:00 wall clock keeps BOTH events (Nov 1 00:30 & Nov 30 23:45)
+    orig_res = DateRangeAnalyzer(
+        start_date="2011-11-01",
+        end_date="2011-11-30",
+        filter_mode="events",
+        timezone_mode="original",
+    ).run(event_log)
+    assert orig_res.get_matched_case_count() == 1
+    assert orig_res.get_matched_event_count() == 2
+
+    # In UTC, 2011-11-01T00:30+01:00 becomes 2011-10-31T23:30Z, leaving only 1 event in November
+    utc_res = DateRangeAnalyzer(
+        start_date="2011-11-01",
+        end_date="2011-11-30",
+        filter_mode="events",
+        timezone_mode="utc",
+    ).run(event_log)
+    assert utc_res.get_matched_case_count() == 1
+    assert utc_res.get_matched_event_count() == 1
+
+
+def test_discovery_metrics_csv_exports_visible_and_silent_transitions(tmp_path):
+    builder = SyntheticLogBuilder()
+    builder.add_event("C1", "A", "2026-01-01 00:00:00+00:00")
+    builder.add_event("C1", "B", "2026-01-02 00:00:00+00:00")
+    builder.add_event("C2", "A", "2026-01-03 00:00:00+00:00")
+    event_log = builder.build_event_log()
+
+    disc_res = InductiveProcessMiner(noise_threshold=0.0).discover(event_log)
+    metrics_csv = str(tmp_path / "discovery_metrics.csv")
+    DiscoveryMetricsCsvExporter().export(disc_res, metrics_csv)
+
+    metrics_df = pd.read_csv(metrics_csv)
+    assert "Visible Transitions" in metrics_df.columns
+    assert "Silent Transitions" in metrics_df.columns
+    assert int(metrics_df.loc[0, "Visible Transitions"]) == disc_res.get_visible_transition_count()
+    assert int(metrics_df.loc[0, "Silent Transitions"]) == disc_res.get_silent_transition_count()

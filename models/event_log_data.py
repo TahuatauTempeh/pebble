@@ -22,6 +22,8 @@ class EventLogData:
         resource_column="org:resource",
         order_column="_original_event_order",
         dropped_row_count=0,
+        local_timestamp_column="_local_timestamp",
+        detected_timezones=None,
     ):
         # attributes
         self._dataframe = dataframe
@@ -33,6 +35,8 @@ class EventLogData:
         self._resource_column = resource_column if resource_column in dataframe.columns else None
         self._order_column = order_column
         self._dropped_row_count = dropped_row_count
+        self._local_timestamp_column = local_timestamp_column
+        self._detected_timezones = list(detected_timezones) if detected_timezones else []
 
         # precompute lightweight caches once on load so UI interactions stay O(1)
         self._unique_activities = self._compute_unique_values(self._activity_column)
@@ -84,6 +88,18 @@ class EventLogData:
     def get_order_column(self):
         return self._order_column
 
+    def get_local_timestamp_column(self):
+        return self._local_timestamp_column
+
+    def has_local_timestamps(self):
+        return (
+            self._local_timestamp_column is not None
+            and self._local_timestamp_column in self._dataframe.columns
+        )
+
+    def get_detected_timezones(self):
+        return list(self._detected_timezones)
+
     def get_dropped_row_count(self):
         return self._dropped_row_count
 
@@ -94,10 +110,11 @@ class EventLogData:
         return self._resource_column is not None
 
     def get_available_columns(self):
+        internal_columns = {self._order_column, self._local_timestamp_column}
         return [
             column_name
             for column_name in self._dataframe.columns
-            if column_name != self._order_column
+            if column_name not in internal_columns
         ]
 
     def get_total_cases(self):
@@ -207,7 +224,24 @@ class EventLogData:
 
         return self._clone_with_dataframe(subset_df, label_suffix)
 
-    def create_sublog_from_date_range(self, start_date=None, end_date=None, mode="events"):
+    def create_sublog_from_event_mask(self, event_mask, label_suffix="filtered events"):
+        """return a new EventLogData containing only rows matching a boolean event mask."""
+        if self._dataframe.empty:
+            raise ValueError("Cannot create sublog: event log is empty.")
+
+        subset_df = self._dataframe.loc[event_mask].copy().reset_index(drop=True)
+        if subset_df.empty:
+            raise ValueError("Cannot create sublog: zero events matched the filter.")
+
+        return self._clone_with_dataframe(subset_df, label_suffix)
+
+    def create_sublog_from_date_range(
+        self,
+        start_date=None,
+        end_date=None,
+        mode="events",
+        timezone_mode="original",
+    ):
         """return a new EventLogData filtered by start_date and/or end_date."""
         start_text = str(start_date).strip() if start_date is not None else ""
         end_text = str(end_date).strip() if end_date is not None else ""
@@ -216,39 +250,66 @@ class EventLogData:
             raise ValueError("Please provide at least a start date or an end date.")
 
         normalized_mode = str(mode).strip().lower()
-        if normalized_mode not in ("events", "cases_starting", "cases_contained"):
+        valid_modes = ("events", "cases_with_events", "cases_starting", "cases_contained")
+        if normalized_mode not in valid_modes:
             raise ValueError(
-                "Date filter mode must be 'events', 'cases_starting', or 'cases_contained'."
+                "Date filter mode must be 'events', 'cases_with_events', "
+                "'cases_starting', or 'cases_contained'."
             )
 
-        start_ts = self._parse_utc_timestamp(start_text, is_end=False) if start_text else None
-        end_ts = self._parse_utc_timestamp(end_text, is_end=True) if end_text else None
+        normalized_tz_mode = str(timezone_mode).strip().lower()
+        if normalized_tz_mode not in ("original", "utc"):
+            raise ValueError("Timezone mode must be 'original' or 'utc'.")
+
+        use_local = normalized_tz_mode == "original" and self.has_local_timestamps()
+        target_col = self._local_timestamp_column if use_local else self._timestamp_column
+
+        if use_local:
+            start_ts = self._parse_local_timestamp(start_text, is_end=False) if start_text else None
+            end_ts = self._parse_local_timestamp(end_text, is_end=True) if end_text else None
+        else:
+            start_ts = self._parse_utc_timestamp(start_text, is_end=False) if start_text else None
+            end_ts = self._parse_utc_timestamp(end_text, is_end=True) if end_text else None
 
         if start_ts is not None and end_ts is not None and start_ts > end_ts:
             raise ValueError("Start date cannot be later than end date.")
 
-        if normalized_mode == "events":
+        if normalized_mode in ("events", "cases_with_events"):
             mask = pd.Series(True, index=self._dataframe.index)
             if start_ts is not None:
-                mask = mask & (self._dataframe[self._timestamp_column] >= start_ts)
+                mask = mask & (self._dataframe[target_col] >= start_ts)
             if end_ts is not None:
-                mask = mask & (self._dataframe[self._timestamp_column] <= end_ts)
-            filtered_df = self._dataframe[mask].copy().reset_index(drop=True)
+                mask = mask & (self._dataframe[target_col] <= end_ts)
+
+            if normalized_mode == "events":
+                filtered_df = self._dataframe.loc[mask].copy().reset_index(drop=True)
+            else:
+                selected_ids = set(
+                    self._dataframe.loc[mask, self._case_column].astype(str).tolist()
+                )
+                if not selected_ids:
+                    raise ValueError("No cases matched the specified date range.")
+                filtered_df = self._dataframe[
+                    self._dataframe[self._case_column].isin(selected_ids)
+                ].copy().reset_index(drop=True)
         else:
-            case_df = self._case_durations_df
-            mask = pd.Series(True, index=case_df.index)
+            grouped_times = self._dataframe.groupby(self._case_column, sort=False)[target_col]
+            first_times = grouped_times.first()
+            last_times = grouped_times.last()
+            case_mask = pd.Series(True, index=first_times.index)
+
             if normalized_mode == "cases_starting":
                 if start_ts is not None:
-                    mask = mask & (case_df["start_time"] >= start_ts)
+                    case_mask = case_mask & (first_times >= start_ts)
                 if end_ts is not None:
-                    mask = mask & (case_df["start_time"] <= end_ts)
+                    case_mask = case_mask & (first_times <= end_ts)
             else:
                 if start_ts is not None:
-                    mask = mask & (case_df["start_time"] >= start_ts)
+                    case_mask = case_mask & (first_times >= start_ts)
                 if end_ts is not None:
-                    mask = mask & (case_df["end_time"] <= end_ts)
+                    case_mask = case_mask & (last_times <= end_ts)
 
-            selected_ids = set(case_df.loc[mask, "case_id"].tolist())
+            selected_ids = set(str(cid) for cid in first_times.index[case_mask].tolist())
             if not selected_ids:
                 raise ValueError("No cases matched the specified date range.")
             filtered_df = self._dataframe[
@@ -263,7 +324,7 @@ class EventLogData:
             range_parts.append(f"from {start_text}")
         if end_text:
             range_parts.append(f"to {end_text}")
-        label_suffix = f"date {normalized_mode}: {' '.join(range_parts)}"
+        label_suffix = f"date {normalized_mode} ({normalized_tz_mode}): {' '.join(range_parts)}"
         return self._clone_with_dataframe(filtered_df, label_suffix)
 
     def _clone_with_dataframe(self, new_dataframe, label_suffix):
@@ -278,7 +339,31 @@ class EventLogData:
             resource_column=self._resource_column,
             order_column=self._order_column,
             dropped_row_count=self._dropped_row_count,
+            local_timestamp_column=self._local_timestamp_column,
+            detected_timezones=self._detected_timezones,
         )
+
+    @staticmethod
+    def _parse_local_timestamp(date_text, is_end=False):
+        try:
+            parsed = pd.to_datetime(date_text)
+        except Exception as error:
+            raise ValueError(f"Invalid date/timestamp '{date_text}': {error}") from error
+
+        if pd.isna(parsed):
+            raise ValueError(f"Invalid date/timestamp '{date_text}'.")
+
+        if parsed.tzinfo is not None:
+            parsed = parsed.tz_localize(None)
+
+        is_date_only = (
+            len(date_text) <= 10
+            and ":" not in date_text
+            and "T" not in date_text.upper()
+        )
+        if is_end and is_date_only:
+            parsed = parsed + pd.Timedelta(days=1) - pd.Timedelta(microseconds=1)
+        return parsed
 
     @staticmethod
     def _parse_utc_timestamp(date_text, is_end=False):

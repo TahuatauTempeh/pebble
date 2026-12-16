@@ -7,14 +7,19 @@ import pytest
 from core.analyzers import (
     ActivityDurationAnalyzer,
     AllCasesAnalyzer,
+    AnalysisPresetFactory,
+    AttributeFilterAnalyzer,
     CaseDurationThresholdAnalyzer,
     ContainsActivityAnalyzer,
     DateRangeAnalyzer,
     EndpointActivityAnalyzer,
+    EventActivityFilterAnalyzer,
     EventuallyFollowsAnalyzer,
+    LifecycleFilterAnalyzer,
     NotContainsActivityAnalyzer,
     RepeatedActivityAnalyzer,
     SameResourceAnalyzer,
+    TopVariantsAnalyzer,
 )
 from core.log_loader import EventLogLoader
 from tests.synthetic_log_builder import SyntheticLogBuilder
@@ -231,3 +236,132 @@ def test_analyzers_work_generically_on_different_dataset_without_lifecycle():
 
     er_to_admission = EventuallyFollowsAnalyzer("ER Registration", "Admission NC").run(sepsis_log)
     assert set(er_to_admission.get_matched_cases_df()["case_id"]) == {"P2"}
+
+
+def test_date_range_cases_with_events_mode():
+    builder = SyntheticLogBuilder()
+    builder.add_event("C1", "Pre", "2026-05-20 10:00:00+00:00")
+    builder.add_event("C1", "Mid", "2026-06-01 00:00:00+00:00")
+    builder.add_event("C1", "Post", "2026-07-02 00:00:00+00:00")
+    builder.add_event("C2", "OnlyMay", "2026-05-25 00:00:00+00:00")
+    event_log = builder.build_event_log()
+
+    res = DateRangeAnalyzer(
+        start_date="2026-06-01",
+        end_date="2026-06-30",
+        filter_mode="cases_with_events",
+        timezone_mode="original",
+    ).run(event_log)
+    assert set(res.get_matched_cases_df()["case_id"]) == {"C1"}
+    # cases_with_events keeps ALL 3 events of C1 (Pre, Mid, Post)
+    assert res.get_matched_event_count() == 3
+    assert res.get_unique_activity_count() == 3
+
+
+def test_event_activity_filter_prefix_contains_and_exclude():
+    builder = SyntheticLogBuilder()
+    builder.add_event("C1", "Step_Alpha", "2026-01-01 00:00:00+00:00")
+    builder.add_event("C1", "Check_Beta", "2026-01-02 00:00:00+00:00")
+    builder.add_event("C1", "Step_Gamma", "2026-01-03 00:00:00+00:00")
+    builder.add_event("C2", "Other_Only", "2026-01-04 00:00:00+00:00")
+    event_log = builder.build_event_log()
+
+    prefix_res = EventActivityFilterAnalyzer(match_mode="prefix", pattern="step_").run(event_log)
+    assert set(prefix_res.get_matched_cases_df()["case_id"]) == {"C1"}
+    assert prefix_res.get_matched_event_count() == 2
+    assert prefix_res.get_unique_activity_count() == 2
+
+    excl_res = EventActivityFilterAnalyzer(
+        match_mode="contains", pattern="Beta", exclude_matches=True, case_sensitive=True
+    ).run(event_log)
+    assert excl_res.get_matched_case_count() == 2
+    assert excl_res.get_matched_event_count() == 3
+
+
+def test_lifecycle_filter_and_disappeared_activities():
+    builder = SyntheticLogBuilder()
+    builder.add_event("C1", "Task_Both", "2026-01-01 00:00:00+00:00", lifecycle="start")
+    builder.add_event("C1", "Task_Both", "2026-01-01 01:00:00+00:00", lifecycle="complete")
+    builder.add_event("C1", "Task_ScheduleOnly", "2026-01-01 02:00:00+00:00", lifecycle="schedule")
+    builder.add_event("C2", "Task_StartOnly", "2026-01-02 00:00:00+00:00", lifecycle="start")
+    event_log = builder.build_event_log()
+
+    complete_res = LifecycleFilterAnalyzer(["COMPLETE"]).run(event_log)
+    assert set(complete_res.get_matched_cases_df()["case_id"]) == {"C1"}
+    assert complete_res.get_matched_event_count() == 1
+    assert complete_res.get_unique_activity_count() == 1
+    evidence_activities = set(complete_res.get_evidence_df()["activity"])
+    assert evidence_activities == {"Task_ScheduleOnly", "Task_StartOnly"}
+    assert any("Disappeared activities (2)" in note for note in complete_res.get_notes())
+
+
+def test_attribute_filter_numeric_range_and_text_scopes():
+    raw_df = pd.DataFrame({
+        "case:concept:name": ["C1", "C1", "C2", "C2", "C3", "C3"],
+        "concept:name": ["Init", "Done", "Init", "Done", "Init", "Done"],
+        "time:timestamp": [
+            "2026-01-01 00:00:00+00:00", "2026-01-02 00:00:00+00:00",
+            "2026-01-03 00:00:00+00:00", "2026-01-04 00:00:00+00:00",
+            "2026-01-05 00:00:00+00:00", "2026-01-06 00:00:00+00:00",
+        ],
+        "case:score": ["50", "50", "150", "150", "not_a_number", "not_a_number"],
+        "channel": ["web", "mobile", "web", "web", "branch", "branch"],
+    })
+    event_log = EventLogLoader().prepare_dataframe(raw_df, file_path="attr_test.xes")
+
+    range_res = AttributeFilterAnalyzer(
+        attribute_name="case:score",
+        match_mode="numeric_range",
+        min_value=50,
+        max_value=150,
+        scope="case",
+    ).run(event_log)
+    assert set(range_res.get_matched_cases_df()["case_id"]) == {"C1", "C2"}
+    assert range_res.get_matched_event_count() == 4
+
+    event_scope_res = AttributeFilterAnalyzer(
+        attribute_name="channel",
+        match_mode="equals",
+        expected_value="mobile",
+        scope="event",
+    ).run(event_log)
+    assert set(event_scope_res.get_matched_cases_df()["case_id"]) == {"C1"}
+    assert event_scope_res.get_matched_event_count() == 1
+    assert event_scope_res.get_unique_activity_count() == 1
+
+
+def test_endpoint_both_positions_and_top_variants():
+    builder = SyntheticLogBuilder()
+    # Variant 1 (2 cases): Start -> End
+    builder.add_event("C1", "Start", "2026-01-01 00:00:00+00:00")
+    builder.add_event("C1", "End", "2026-01-02 00:00:00+00:00")
+    builder.add_event("C2", "Start", "2026-01-03 00:00:00+00:00")
+    builder.add_event("C2", "End", "2026-01-04 00:00:00+00:00")
+    # Variant 2 (1 case): Start -> Mid -> End
+    builder.add_event("C3", "Start", "2026-01-05 00:00:00+00:00")
+    builder.add_event("C3", "Mid", "2026-01-06 00:00:00+00:00")
+    builder.add_event("C3", "End", "2026-01-07 00:00:00+00:00")
+    # Variant 3 (1 case): Start -> Cancel
+    builder.add_event("C4", "Start", "2026-01-08 00:00:00+00:00")
+    builder.add_event("C4", "Cancel", "2026-01-09 00:00:00+00:00")
+    event_log = builder.build_event_log()
+
+    both_res = EndpointActivityAnalyzer(
+        position="both", start_activity="Start", end_activity="End"
+    ).run(event_log)
+    assert set(both_res.get_matched_cases_df()["case_id"]) == {"C1", "C2", "C3"}
+
+    top1_res = TopVariantsAnalyzer(top_k=1).run(event_log)
+    assert set(top1_res.get_matched_cases_df()["case_id"]) == {"C1", "C2"}
+    assert len(top1_res.get_evidence_df()) == 1
+    assert int(top1_res.get_evidence_df().loc[0, "case_count"]) == 2
+
+    # verify PresetFactory wires all new rule types cleanly
+    built = AnalysisPresetFactory.build_analyzer(rule_type="top_variants", top_k=2)
+    assert isinstance(built, TopVariantsAnalyzer)
+    assert built.run(event_log).get_matched_case_count() == 3
+
+    built_both = AnalysisPresetFactory.build_analyzer(
+        rule_type="endpoint", position="both", activity_a="Start", activity_b="Cancel"
+    )
+    assert set(built_both.run(event_log).get_matched_cases_df()["case_id"]) == {"C4"}

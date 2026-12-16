@@ -11,6 +11,10 @@ from core.analyzers.eventually_follows_analyzer import EventuallyFollowsAnalyzer
 from core.analyzers.date_range_analyzer import DateRangeAnalyzer
 from core.analyzers.activity_duration_analyzer import ActivityDurationAnalyzer
 from core.analyzers.case_duration_threshold_analyzer import CaseDurationThresholdAnalyzer
+from core.analyzers.event_activity_filter_analyzer import EventActivityFilterAnalyzer
+from core.analyzers.lifecycle_filter_analyzer import LifecycleFilterAnalyzer
+from core.analyzers.attribute_filter_analyzer import AttributeFilterAnalyzer
+from core.analyzers.top_variants_analyzer import TopVariantsAnalyzer
 from core.analyzers.preset_factory import AnalysisPresetFactory
 
 __all__ = [
@@ -25,5 +29,9 @@ __all__ = [
     "DateRangeAnalyzer",
     "ActivityDurationAnalyzer",
     "CaseDurationThresholdAnalyzer",
+    "EventActivityFilterAnalyzer",
+    "LifecycleFilterAnalyzer",
+    "AttributeFilterAnalyzer",
+    "TopVariantsAnalyzer",
     "AnalysisPresetFactory",
 ]

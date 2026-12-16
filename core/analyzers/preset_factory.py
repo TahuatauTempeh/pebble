@@ -3,14 +3,18 @@
 
 from core.analyzers.activity_duration_analyzer import ActivityDurationAnalyzer
 from core.analyzers.all_cases_analyzer import AllCasesAnalyzer
+from core.analyzers.attribute_filter_analyzer import AttributeFilterAnalyzer
 from core.analyzers.case_duration_threshold_analyzer import CaseDurationThresholdAnalyzer
 from core.analyzers.contains_activity_analyzer import ContainsActivityAnalyzer
 from core.analyzers.date_range_analyzer import DateRangeAnalyzer
 from core.analyzers.endpoint_activity_analyzer import EndpointActivityAnalyzer
 from core.analyzers.eventually_follows_analyzer import EventuallyFollowsAnalyzer
+from core.analyzers.event_activity_filter_analyzer import EventActivityFilterAnalyzer
+from core.analyzers.lifecycle_filter_analyzer import LifecycleFilterAnalyzer
 from core.analyzers.not_contains_activity_analyzer import NotContainsActivityAnalyzer
 from core.analyzers.repeated_activity_analyzer import RepeatedActivityAnalyzer
 from core.analyzers.same_resource_analyzer import SameResourceAnalyzer
+from core.analyzers.top_variants_analyzer import TopVariantsAnalyzer
 
 
 class AnalysisPresetFactory:
@@ -116,9 +120,22 @@ class AnalysisPresetFactory:
         start_date=None,
         end_date=None,
         date_mode="events",
+        timezone_mode="original",
         occurrence_mode="first_to_last",
         threshold_operator="none",
         threshold_days=None,
+        match_mode="prefix",
+        pattern="",
+        case_sensitive=False,
+        exclude_matches=False,
+        lifecycle_values="",
+        attribute_name="",
+        attr_match_mode="numeric_range",
+        min_value=None,
+        max_value=None,
+        expected_value="",
+        attr_scope="case",
+        top_k=5,
         custom_title=None,
     ):
         """instantiate the appropriate BaseCaseAnalyzer subclass polymorphically."""
@@ -144,6 +161,17 @@ class AnalysisPresetFactory:
             )
 
         if rule_type == "endpoint":
+            if position == "both":
+                if not activity_a or not activity_b:
+                    raise ValueError(
+                        "Please select both Start Activity and End Activity for the Endpoint rule."
+                    )
+                return EndpointActivityAnalyzer(
+                    position="both",
+                    start_activity=activity_a,
+                    end_activity=activity_b,
+                    custom_title=custom_title,
+                )
             if not activity_a:
                 raise ValueError("Please select an activity for the Endpoint rule.")
             return EndpointActivityAnalyzer(
@@ -189,6 +217,7 @@ class AnalysisPresetFactory:
                 start_date=start_date,
                 end_date=end_date,
                 filter_mode=date_mode,
+                timezone_mode=timezone_mode,
                 custom_title=custom_title,
             )
 
@@ -208,6 +237,39 @@ class AnalysisPresetFactory:
             return CaseDurationThresholdAnalyzer(
                 threshold_operator=op_to_use,
                 threshold_days=threshold_days,
+                custom_title=custom_title,
+            )
+
+        if rule_type == "event_activity_filter":
+            return EventActivityFilterAnalyzer(
+                match_mode=match_mode,
+                pattern=pattern,
+                case_sensitive=case_sensitive,
+                exclude_matches=exclude_matches,
+                custom_title=custom_title,
+            )
+
+        if rule_type == "lifecycle_filter":
+            return LifecycleFilterAnalyzer(
+                lifecycle_values=lifecycle_values,
+                custom_title=custom_title,
+            )
+
+        if rule_type == "attribute_filter":
+            return AttributeFilterAnalyzer(
+                attribute_name=attribute_name,
+                match_mode=attr_match_mode,
+                min_value=min_value,
+                max_value=max_value,
+                expected_value=expected_value,
+                scope=attr_scope,
+                case_sensitive=case_sensitive,
+                custom_title=custom_title,
+            )
+
+        if rule_type == "top_variants":
+            return TopVariantsAnalyzer(
+                top_k=top_k,
                 custom_title=custom_title,
             )
 

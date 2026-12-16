@@ -3,12 +3,22 @@
 
 import gzip
 import os
+import re
 import shutil
 import tempfile
 
 import pandas as pd
 
 from models.event_log_data import EventLogData
+
+_XES_TIMESTAMP_PATTERN = re.compile(
+    r'<date\b[^>]*?(?:'
+    r'key\s*=\s*["\']time:timestamp["\'][^>]*?value\s*=\s*["\']([^"\']+)["\']'
+    r'|'
+    r'value\s*=\s*["\']([^"\']+)["\'][^>]*?key\s*=\s*["\']time:timestamp["\']'
+    r')'
+)
+_TZ_SUFFIX_PATTERN = re.compile(r"(Z|[+-]\d{2}:?\d{2})$")
 
 
 class EventLogLoader:
@@ -30,6 +40,7 @@ class EventLogLoader:
         self._lifecycle_column = lifecycle_column
         self._resource_column = resource_column
         self._order_column = "_original_event_order"
+        self._local_timestamp_column = "_local_timestamp"
 
     # getters
     def get_required_columns(self):
@@ -73,11 +84,22 @@ class EventLogLoader:
 
         self._report_status(status_callback, "Parsing timestamps and sorting traces...")
 
+        raw_local_series = (
+            prepared_df[self._local_timestamp_column]
+            if self._local_timestamp_column in prepared_df.columns
+            else prepared_df[self._timestamp_column]
+        )
+        local_timestamps, detected_timezones = self._parse_local_timestamps(raw_local_series)
+
         # ensure case id and activity are clean strings (while preserving true missing values)
         prepared_df[self._timestamp_column] = pd.to_datetime(
             prepared_df[self._timestamp_column],
             utc=True,
             errors="coerce",
+        )
+        prepared_df[self._local_timestamp_column] = local_timestamps.where(
+            local_timestamps.notna(),
+            prepared_df[self._timestamp_column].dt.tz_localize(None),
         )
 
         row_count_before = len(prepared_df)
@@ -113,6 +135,8 @@ class EventLogLoader:
             resource_column=self._resource_column,
             order_column=self._order_column,
             dropped_row_count=dropped_row_count,
+            local_timestamp_column=self._local_timestamp_column,
+            detected_timezones=detected_timezones,
         )
 
         self._report_status(
@@ -127,6 +151,7 @@ class EventLogLoader:
 
         temp_xes_path = None
         target_path = file_path
+        raw_timestamps = None
 
         try:
             if is_gzip_file:
@@ -143,13 +168,64 @@ class EventLogLoader:
                 loaded_log = pm4py.read_xes(target_path)
             except Exception as error:
                 raise ValueError(f"PM4Py failed to parse the XES file: {error}") from error
+
+            raw_timestamps = self._extract_raw_xes_timestamps(target_path)
         finally:
             if temp_xes_path is not None and os.path.exists(temp_xes_path):
                 os.remove(temp_xes_path)
 
         raw_dataframe = pd.DataFrame(loaded_log)
         raw_dataframe[self._order_column] = range(len(raw_dataframe))
+        if raw_timestamps is not None and len(raw_timestamps) == len(raw_dataframe):
+            raw_dataframe[self._local_timestamp_column] = raw_timestamps
         return raw_dataframe
+
+    def _extract_raw_xes_timestamps(self, xes_path):
+        """extract raw xml timestamp strings before pm4py normalizes offsets to utc."""
+        raw_timestamps = []
+        try:
+            with open(xes_path, "r", encoding="utf-8", errors="ignore") as xes_file:
+                for line in xes_file:
+                    for match in _XES_TIMESTAMP_PATTERN.finditer(line):
+                        value = match.group(1) if match.group(1) is not None else match.group(2)
+                        raw_timestamps.append(value)
+        except OSError:
+            return None
+        return raw_timestamps
+
+    def _parse_local_timestamps(self, raw_series):
+        """parse naive wall-clock timestamps and collect unique timezone offsets."""
+        if pd.api.types.is_datetime64_any_dtype(raw_series):
+            tz = getattr(raw_series.dt, "tz", None)
+            detected = [str(tz)] if tz is not None else []
+            naive = raw_series.dt.tz_localize(None)
+            return naive, detected
+
+        as_text = raw_series.dropna().astype(str)
+        if as_text.empty:
+            return pd.Series(pd.NaT, index=raw_series.index), []
+
+        detected_timezones = (
+            as_text.str.extract(_TZ_SUFFIX_PATTERN, expand=False)
+            .dropna()
+            .unique()
+            .tolist()
+        )
+        stripped_text = raw_series.astype(str).str.replace(
+            _TZ_SUFFIX_PATTERN,
+            "",
+            regex=True,
+        )
+        try:
+            naive_timestamps = pd.to_datetime(
+                stripped_text,
+                format="ISO8601",
+                errors="coerce",
+            )
+        except (ValueError, TypeError):
+            naive_timestamps = pd.to_datetime(stripped_text, errors="coerce")
+
+        return naive_timestamps, detected_timezones
 
     def _validate_columns(self, dataframe):
         """ensure required event log attributes exist in the dataframe."""
