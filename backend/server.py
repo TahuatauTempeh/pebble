@@ -111,6 +111,9 @@ def _pick_os_download_url(assets, fallback_url):
                     return url
     else:
         for lname, url in candidates:
+            if "linux" in lname and lname.endswith(".tar.gz"):
+                return url
+        for lname, url in candidates:
             if lname.endswith(".appimage"):
                 return url
 

@@ -155,14 +155,17 @@ jobs:
           Copy-Item -Recurse -Force dist/pebble-backend release_staging/Pebble/pebble-backend
           Compress-Archive -Path release_staging/Pebble -DestinationPath release_artifacts/Pebble-Windows-x64.zip -Force
 
-      - name: Build and package Linux portable AppImage
+      - name: Build and package Linux portable app
         if: runner.os == 'Linux'
-        env:
-          NO_STRIP: true
         run: |
-          (cd tauri-app && npx tauri build --config src-tauri/tauri.release.conf.json --bundles appimage)
-          mkdir -p release_artifacts
-          cp tauri-app/src-tauri/target/release/bundle/appimage/*.AppImage release_artifacts/
+          (cd tauri-app && npx tauri build --config src-tauri/tauri.release.conf.json --no-bundle)
+          rm -rf release_staging/Pebble
+          mkdir -p release_staging/Pebble release_artifacts
+          cp tauri-app/src-tauri/target/release/pebble release_staging/Pebble/pebble
+          chmod +x release_staging/Pebble/pebble
+          cp -R dist/pebble-backend release_staging/Pebble/pebble-backend
+          chmod +x release_staging/Pebble/pebble-backend/pebble-backend
+          tar -czf release_artifacts/Pebble-Linux-x64.tar.gz -C release_staging Pebble
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v4
