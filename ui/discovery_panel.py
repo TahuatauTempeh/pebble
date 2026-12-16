@@ -72,21 +72,22 @@ class DiscoveryPanel(BasePanel):
 
     # getters
     def get_tab_title(self):
-        return "4. Process Discovery & Evaluation"
+        return "Discovery"
 
     # methods
     def _build_ui(self):
+        palette = AppTheme.get_palette()
         self.columnconfigure(0, weight=1)
         self.rowconfigure(2, weight=1)
 
         # row 0: controls bar
         control_card = ttk.Labelframe(
             self,
-            text="Process Discovery & Evaluation Controls (PM4Py)",
+            text="Process Discovery & Evaluation Controls",
             style="Card.TLabelframe",
-            padding=(12, 8),
+            padding=(14, 10),
         )
-        control_card.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
+        control_card.grid(row=0, column=0, sticky="ew", padx=14, pady=(12, 8))
 
         top_controls = ttk.Frame(control_card, style="Card.TFrame")
         top_controls.pack(fill="x", pady=(0, 6))
@@ -204,9 +205,9 @@ class DiscoveryPanel(BasePanel):
         ).pack(side="right")
 
         # row 1: model metadata strip
-        meta_frame = ttk.Frame(self, style="Card.TFrame", padding=(12, 8))
+        meta_frame = ttk.Frame(self, style="KpiCard.TFrame", padding=(14, 10))
         meta_frame.configure(borderwidth=1, relief="solid")
-        meta_frame.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 6))
+        meta_frame.grid(row=1, column=0, sticky="ew", padx=14, pady=(0, 8))
         ttk.Label(
             meta_frame,
             textvariable=self._meta_var,
@@ -217,7 +218,7 @@ class DiscoveryPanel(BasePanel):
 
         # row 2: main split area (left: soundness + 4 quality metrics, right: petri net viewer)
         paned = ttk.Panedwindow(self, orient="horizontal")
-        paned.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 12))
+        paned.grid(row=2, column=0, sticky="nsew", padx=14, pady=(0, 12))
 
         # left panel: evaluation metrics
         eval_panel = ttk.Frame(paned)
@@ -281,8 +282,8 @@ class DiscoveryPanel(BasePanel):
             width=34,
             wrap="word",
             font=("Menlo", 9),
-            bg="#F8FAFC",
-            fg="#0F172A",
+            bg=palette["BG_SUBTLE"],
+            fg=palette["TEXT_PRIMARY"],
             relief="flat",
         )
         self._diagnostics_text.grid(row=0, column=0, sticky="nsew")
@@ -410,6 +411,15 @@ class DiscoveryPanel(BasePanel):
         paned.add(self._right_tabs, weight=3)
 
         self._sync_control_states()
+
+    def apply_theme(self, palette=None):
+        super().apply_theme(palette)
+        active_palette = palette or AppTheme.get_palette()
+        self._diagnostics_text.configure(
+            bg=active_palette["BG_SUBTLE"],
+            fg=active_palette["TEXT_PRIMARY"],
+        )
+        self._canvas.configure(highlightbackground=active_palette["BORDER"])
 
     def on_log_loaded(self, event_log):
         self._event_log = event_log
@@ -681,6 +691,7 @@ class DiscoveryPanel(BasePanel):
 
             self._compare_tree.delete(*self._compare_tree.get_children())
             for idx, (disc_res, soundness, metrics) in enumerate(comparison_entries):
+                row_tag = "evenrow" if idx % 2 == 0 else "oddrow"
                 self._compare_tree.insert(
                     "",
                     tk.END,
@@ -699,6 +710,7 @@ class DiscoveryPanel(BasePanel):
                         metrics.format_metric("generalization"),
                         metrics.format_metric("simplicity"),
                     ),
+                    tags=(row_tag,),
                 )
 
             if self._comparison_payloads:

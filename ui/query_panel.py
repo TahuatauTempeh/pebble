@@ -1,5 +1,6 @@
-# general-purpose case query & analysis panel (F03-F07 + variants, date/duration filters, sublog chaining/export)
-# uses lightweight 200-row paginated tables, treeview reuse, and lazy evidence rendering
+# general-purpose case query & filter panel styled in an uncrowded Disco-inspired layout
+# left context-aware sidebar shows only inputs relevant to the selected rule;
+# right stage displays spacious 4x2 KPI cards, rule summary, sublog export, and paginated tables
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -8,10 +9,11 @@ from core.analyzers.preset_factory import AnalysisPresetFactory
 from core.case_explorer import CaseExplorerService
 from core.exporter import CaseListCsvExporter, SummaryCsvExporter, XesSublogExporter
 from ui.base_panel import BasePanel
+from ui.theme import AppTheme
 
 
 class QueryPanel(BasePanel):
-    """general-purpose polymorphic case analyzer interface with sublog export & presets."""
+    """general-purpose polymorphic case/event filter workspace with sublog export & presets."""
 
     _PAGE_SIZE = 200
     _RULE_OPTIONS = [
@@ -106,7 +108,7 @@ class QueryPanel(BasePanel):
         self._mean_cycle_var = tk.StringVar(value="-")
         self._median_cycle_var = tk.StringVar(value="-")
         self._rule_summary_var = tk.StringVar(
-            value="Configure a general-purpose query above (or choose a preset) and click 'Run Query'."
+            value="Choose a filter rule on the left (or a preset) and click 'Run Query'."
         )
         self._cases_hint_var = tk.StringVar(value="")
         self._evidence_hint_var = tk.StringVar(value="")
@@ -116,332 +118,111 @@ class QueryPanel(BasePanel):
 
     # getters
     def get_tab_title(self):
-        return "2. Case Query & Analysis"
+        return "Filter & Query"
 
     def get_current_result(self):
         return self._current_result
 
     # methods
     def _build_ui(self):
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(3, weight=1)
+        palette = AppTheme.get_palette()
+        self.columnconfigure(2, weight=1)
+        self.rowconfigure(0, weight=1)
 
-        # row 0: general-purpose query builder card
+        # left sidebar: clean context-sensitive filter builder + presets
+        sidebar = ttk.Frame(self, style="Sidebar.TFrame", padding=(12, 12), width=330)
+        sidebar.grid(row=0, column=0, sticky="ns")
+        sidebar.grid_propagate(False)
+        sidebar.columnconfigure(0, weight=1)
+        sidebar.rowconfigure(0, weight=1)
+
         builder_card = ttk.Labelframe(
-            self,
-            text="General-Purpose Case Query & Sublog Builder (Works on Any Event Log)",
+            sidebar,
+            text="Filter Rule & Parameters",
             style="Card.TLabelframe",
-            padding=(12, 8),
+            padding=(12, 10),
         )
-        builder_card.grid(row=0, column=0, sticky="ew", padx=12, pady=(10, 6))
-        for col_index in range(6):
-            builder_card.columnconfigure(col_index, weight=1 if col_index in (1, 3, 5) else 0)
+        builder_card.grid(row=0, column=0, sticky="nsew", pady=(0, 10))
+        builder_card.columnconfigure(0, weight=1)
 
-        # query row 0: Rule, Activity A, Lifecycle
-        ttk.Label(builder_card, text="Rule Type:", style="CardText.TLabel").grid(
-            row=0, column=0, sticky="w", padx=(0, 6), pady=3
-        )
+        ttk.Label(builder_card, text="Rule Type:", style="CardTitle.TLabel").pack(anchor="w")
         self._rule_combo = ttk.Combobox(
             builder_card,
             textvariable=self._rule_label_var,
             values=[label for label, _code in self._RULE_OPTIONS],
             state="readonly",
-            width=32,
         )
-        self._rule_combo.grid(row=0, column=1, sticky="ew", padx=(0, 12), pady=3)
+        self._rule_combo.pack(fill="x", pady=(3, 10))
         self._rule_combo.bind("<<ComboboxSelected>>", lambda _e: self._update_control_states())
 
-        ttk.Label(builder_card, text="Activity A:", style="CardText.TLabel").grid(
-            row=0, column=2, sticky="w", padx=(0, 6), pady=3
-        )
-        self._activity_a_combo = ttk.Combobox(
-            builder_card,
-            textvariable=self._activity_a_var,
-            width=26,
-        )
-        self._activity_a_combo.grid(row=0, column=3, sticky="ew", padx=(0, 12), pady=3)
+        # context-sensitive parameter holder (packs only controls needed for selected rule)
+        self._params_holder = ttk.Frame(builder_card, style="Card.TFrame")
+        self._params_holder.pack(fill="x", pady=(0, 8))
 
-        ttk.Label(builder_card, text="Lifecycle:", style="CardText.TLabel").grid(
-            row=0, column=4, sticky="w", padx=(0, 6), pady=3
-        )
-        self._lifecycle_combo = ttk.Combobox(
-            builder_card,
-            textvariable=self._lifecycle_var,
-            values=["any", "complete", "start", "schedule", "abort"],
-            width=14,
-        )
-        self._lifecycle_combo.grid(row=0, column=5, sticky="ew", pady=3)
+        self._build_parameter_groups(self._params_holder)
 
-        # query row 1: Activity B, Endpoint Position, Min Occurrences
-        ttk.Label(builder_card, text="Activity B (Follows/Dur):", style="CardText.TLabel").grid(
-            row=1, column=0, sticky="w", padx=(0, 6), pady=3
-        )
-        self._activity_b_combo = ttk.Combobox(
-            builder_card,
-            textvariable=self._activity_b_var,
-            width=32,
-        )
-        self._activity_b_combo.grid(row=1, column=1, sticky="ew", padx=(0, 12), pady=3)
-
-        ttk.Label(builder_card, text="Endpoint Position:", style="CardText.TLabel").grid(
-            row=1, column=2, sticky="w", padx=(0, 6), pady=3
-        )
-        self._position_combo = ttk.Combobox(
-            builder_card,
-            textvariable=self._position_var,
-            values=["last", "first", "both"],
-            state="readonly",
-            width=14,
-        )
-        self._position_combo.grid(row=1, column=3, sticky="w", padx=(0, 12), pady=3)
-        self._position_combo.bind("<<ComboboxSelected>>", lambda _e: self._update_control_states())
-
-        ttk.Label(builder_card, text="Min Occurrences:", style="CardText.TLabel").grid(
-            row=1, column=4, sticky="w", padx=(0, 6), pady=3
-        )
-        self._min_occ_spin = ttk.Spinbox(
-            builder_card,
-            from_=1,
-            to=100,
-            textvariable=self._min_occ_var,
-            width=12,
-        )
-        self._min_occ_spin.grid(row=1, column=5, sticky="w", pady=3)
-
-        # query row 2: Start Date, End Date, Date Mode & Timezone
-        ttk.Label(builder_card, text="Start Date:", style="CardText.TLabel").grid(
-            row=2, column=0, sticky="w", padx=(0, 6), pady=3
-        )
-        self._start_date_entry = ttk.Entry(
-            builder_card,
-            textvariable=self._start_date_var,
-            width=22,
-        )
-        self._start_date_entry.grid(row=2, column=1, sticky="ew", padx=(0, 12), pady=3)
-
-        ttk.Label(builder_card, text="End Date:", style="CardText.TLabel").grid(
-            row=2, column=2, sticky="w", padx=(0, 6), pady=3
-        )
-        self._end_date_entry = ttk.Entry(
-            builder_card,
-            textvariable=self._end_date_var,
-            width=22,
-        )
-        self._end_date_entry.grid(row=2, column=3, sticky="ew", padx=(0, 12), pady=3)
-
-        ttk.Label(builder_card, text="Date Mode / TZ:", style="CardText.TLabel").grid(
-            row=2, column=4, sticky="w", padx=(0, 6), pady=3
-        )
-        date_opts_box = ttk.Frame(builder_card, style="Card.TFrame")
-        date_opts_box.grid(row=2, column=5, sticky="ew", pady=3)
-        date_opts_box.columnconfigure(0, weight=1)
-        self._date_mode_combo = ttk.Combobox(
-            date_opts_box,
-            textvariable=self._date_mode_var,
-            values=["events", "cases_with_events", "cases_starting", "cases_contained"],
-            state="readonly",
-            width=15,
-        )
-        self._date_mode_combo.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self._tz_mode_combo = ttk.Combobox(
-            date_opts_box,
-            textvariable=self._tz_mode_var,
-            values=["original", "utc"],
-            state="readonly",
-            width=8,
-        )
-        self._tz_mode_combo.grid(row=0, column=1, sticky="e")
-
-        # query row 3: Duration Operator, Threshold (days), Pair Occurrence Mode
-        ttk.Label(builder_card, text="Duration Condition:", style="CardText.TLabel").grid(
-            row=3, column=0, sticky="w", padx=(0, 6), pady=3
-        )
-        self._duration_op_combo = ttk.Combobox(
-            builder_card,
-            textvariable=self._duration_op_var,
-            values=["none", "<=", "<", ">=", ">"],
-            state="readonly",
-            width=12,
-        )
-        self._duration_op_combo.grid(row=3, column=1, sticky="w", padx=(0, 12), pady=3)
-        self._duration_op_combo.bind("<<ComboboxSelected>>", lambda _e: self._update_control_states())
-
-        ttk.Label(builder_card, text="Threshold (days):", style="CardText.TLabel").grid(
-            row=3, column=2, sticky="w", padx=(0, 6), pady=3
-        )
-        self._threshold_entry = ttk.Entry(
-            builder_card,
-            textvariable=self._threshold_days_var,
-            width=14,
-        )
-        self._threshold_entry.grid(row=3, column=3, sticky="w", padx=(0, 12), pady=3)
-
-        ttk.Label(builder_card, text="A -> B Pair Mode:", style="CardText.TLabel").grid(
-            row=3, column=4, sticky="w", padx=(0, 6), pady=3
-        )
-        self._pair_mode_combo = ttk.Combobox(
-            builder_card,
-            textvariable=self._pair_mode_var,
-            values=["first_to_last", "first_to_first"],
-            state="readonly",
-            width=16,
-        )
-        self._pair_mode_combo.grid(row=3, column=5, sticky="ew", pady=3)
-
-        # query row 4: Event Activity Pattern Filter & Top-K Variants
-        ttk.Label(builder_card, text="Pattern / Match:", style="CardText.TLabel").grid(
-            row=4, column=0, sticky="w", padx=(0, 6), pady=3
-        )
-        pattern_box = ttk.Frame(builder_card, style="Card.TFrame")
-        pattern_box.grid(row=4, column=1, sticky="ew", padx=(0, 12), pady=3)
-        pattern_box.columnconfigure(1, weight=1)
-        self._pattern_mode_combo = ttk.Combobox(
-            pattern_box,
-            textvariable=self._pattern_mode_var,
-            values=["prefix", "contains", "suffix", "exact"],
-            state="readonly",
-            width=9,
-        )
-        self._pattern_mode_combo.grid(row=0, column=0, sticky="w", padx=(0, 4))
-        self._pattern_entry = ttk.Entry(
-            pattern_box,
-            textvariable=self._pattern_var,
-            width=16,
-        )
-        self._pattern_entry.grid(row=0, column=1, sticky="ew")
-
-        ttk.Label(builder_card, text="Pattern Flags:", style="CardText.TLabel").grid(
-            row=4, column=2, sticky="w", padx=(0, 6), pady=3
-        )
-        flags_box = ttk.Frame(builder_card, style="Card.TFrame")
-        flags_box.grid(row=4, column=3, sticky="w", padx=(0, 12), pady=3)
-        self._exclude_check = ttk.Checkbutton(
-            flags_box,
-            text="Exclude",
-            variable=self._exclude_matches_var,
-        )
-        self._exclude_check.pack(side="left", padx=(0, 8))
-        self._case_sens_check = ttk.Checkbutton(
-            flags_box,
-            text="Case Sensitive",
-            variable=self._case_sensitive_var,
-        )
-        self._case_sens_check.pack(side="left")
-
-        ttk.Label(builder_card, text="Top-K Variants:", style="CardText.TLabel").grid(
-            row=4, column=4, sticky="w", padx=(0, 6), pady=3
-        )
-        self._top_k_spin = ttk.Spinbox(
-            builder_card,
-            from_=1,
-            to=500,
-            textvariable=self._top_k_var,
-            width=12,
-        )
-        self._top_k_spin.grid(row=4, column=5, sticky="w", pady=3)
-
-        # query row 5: General Attribute Filter
-        ttk.Label(builder_card, text="Attribute Column:", style="CardText.TLabel").grid(
-            row=5, column=0, sticky="w", padx=(0, 6), pady=3
-        )
-        self._attr_col_combo = ttk.Combobox(
-            builder_card,
-            textvariable=self._attr_col_var,
-            width=28,
-        )
-        self._attr_col_combo.grid(row=5, column=1, sticky="ew", padx=(0, 12), pady=3)
-
-        ttk.Label(builder_card, text="Attr Rule / Scope:", style="CardText.TLabel").grid(
-            row=5, column=2, sticky="w", padx=(0, 6), pady=3
-        )
-        attr_mode_box = ttk.Frame(builder_card, style="Card.TFrame")
-        attr_mode_box.grid(row=5, column=3, sticky="ew", padx=(0, 12), pady=3)
-        self._attr_mode_combo = ttk.Combobox(
-            attr_mode_box,
-            textvariable=self._attr_mode_var,
-            values=["numeric_range", "equals", "contains"],
-            state="readonly",
-            width=13,
-        )
-        self._attr_mode_combo.pack(side="left", padx=(0, 4))
-        self._attr_mode_combo.bind("<<ComboboxSelected>>", lambda _e: self._update_control_states())
-        self._attr_scope_combo = ttk.Combobox(
-            attr_mode_box,
-            textvariable=self._attr_scope_var,
-            values=["case", "event"],
-            state="readonly",
-            width=7,
-        )
-        self._attr_scope_combo.pack(side="left")
-
-        ttk.Label(builder_card, text="Min or Val / Max:", style="CardText.TLabel").grid(
-            row=5, column=4, sticky="w", padx=(0, 6), pady=3
-        )
-        attr_val_box = ttk.Frame(builder_card, style="Card.TFrame")
-        attr_val_box.grid(row=5, column=5, sticky="ew", pady=3)
-        attr_val_box.columnconfigure(0, weight=1)
-        attr_val_box.columnconfigure(1, weight=1)
-        self._attr_min_entry = ttk.Entry(
-            attr_val_box,
-            textvariable=self._attr_min_var,
-            width=10,
-        )
-        self._attr_min_entry.grid(row=0, column=0, sticky="ew", padx=(0, 4))
-        self._attr_max_entry = ttk.Entry(
-            attr_val_box,
-            textvariable=self._attr_max_var,
-            width=10,
-        )
-        self._attr_max_entry.grid(row=0, column=1, sticky="ew")
-
-        # query row 6: action buttons + optional FBPM Ch. 11 presets
-        action_bar = ttk.Frame(builder_card, style="Card.TFrame")
-        action_bar.grid(row=6, column=0, columnspan=6, sticky="ew", pady=(8, 2))
-
+        # primary run/reset actions inside builder card
+        run_bar = ttk.Frame(builder_card, style="Card.TFrame")
+        run_bar.pack(fill="x", pady=(6, 0))
         ttk.Button(
-            action_bar,
+            run_bar,
             text="Run Query",
             style="Primary.TButton",
             command=self._run_single_query,
-        ).pack(side="left", padx=(0, 6))
+        ).pack(side="left", padx=(0, 8))
         ttk.Button(
-            action_bar,
-            text="Reset Results",
+            run_bar,
+            text="Reset",
             style="Secondary.TButton",
             command=self.reset_view,
-        ).pack(side="left", padx=(0, 14))
+        ).pack(side="left")
 
-        ttk.Label(
-            action_bar,
-            text="FBPM Ch. 11 Preset:",
-            style="CardText.TLabel",
-        ).pack(side="left", padx=(0, 6))
+        # optional FBPM presets card at bottom of sidebar
+        preset_card = ttk.Labelframe(
+            sidebar,
+            text="Quick Presets (FBPM Ch. 11)",
+            style="Card.TLabelframe",
+            padding=(12, 10),
+        )
+        preset_card.grid(row=1, column=0, sticky="ew")
         self._preset_combo = ttk.Combobox(
-            action_bar,
+            preset_card,
             textvariable=self._preset_var,
             values=[item["label"] for item in self._presets],
             state="readonly",
-            width=40,
         )
-        self._preset_combo.pack(side="left", padx=(0, 6))
+        self._preset_combo.pack(fill="x", pady=(0, 8))
+
+        preset_btns = ttk.Frame(preset_card, style="Card.TFrame")
+        preset_btns.pack(fill="x")
         ttk.Button(
-            action_bar,
-            text="Load & Run Preset",
+            preset_btns,
+            text="Load & Run",
             style="Secondary.TButton",
             command=self._load_and_run_preset,
         ).pack(side="left", padx=(0, 6))
         ttk.Button(
-            action_bar,
-            text="Run Full Ch. 11 Suite",
+            preset_btns,
+            text="Run All Ch. 11",
             style="Primary.TButton",
             command=self._run_fbpm_suite,
         ).pack(side="left")
 
-        # row 1: kpi strip (8 cards including Filtered Events & Unique Activities)
-        kpi_row = ttk.Frame(self, padding=(12, 4, 12, 4))
-        kpi_row.grid(row=1, column=0, sticky="ew")
-        for col_index in range(8):
-            kpi_row.columnconfigure(col_index, weight=1)
+        # hairline divider
+        self._sidebar_divider = tk.Frame(self, width=1, bg=palette["BORDER"])
+        self._sidebar_divider.grid(row=0, column=1, sticky="ns")
+
+        # right results stage
+        stage = ttk.Frame(self, padding=(16, 12))
+        stage.grid(row=0, column=2, sticky="nsew")
+        stage.columnconfigure(0, weight=1)
+        stage.rowconfigure(2, weight=1)
+
+        # row 0: spacious 4x2 KPI card grid
+        kpi_grid = ttk.Frame(stage)
+        kpi_grid.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+        for col_index in range(4):
+            kpi_grid.columnconfigure(col_index, weight=1)
 
         kpis = [
             ("Matched Cases", self._matched_count_var),
@@ -453,26 +234,34 @@ class QueryPanel(BasePanel):
             ("Mean Duration (days)", self._mean_cycle_var),
             ("Median Duration (days)", self._median_cycle_var),
         ]
-        for col_index, (title, variable) in enumerate(kpis):
-            card = self.create_kpi_card(kpi_row, title, variable)
-            card.grid(row=0, column=col_index, sticky="nsew", padx=(0 if col_index == 0 else 6, 0))
+        for idx, (title, variable) in enumerate(kpis):
+            row_pos = idx // 4
+            col_pos = idx % 4
+            card = self.create_kpi_card(kpi_grid, title, variable)
+            card.grid(
+                row=row_pos,
+                column=col_pos,
+                sticky="nsew",
+                padx=(0 if col_pos == 0 else 8, 0),
+                pady=(0 if row_pos == 0 else 8, 0),
+            )
 
-        # row 2: applied rule + sublog chaining / export bar
-        rule_card = ttk.Frame(self, style="Card.TFrame", padding=(12, 8))
+        # row 1: applied rule summary & sublog actions
+        rule_card = ttk.Frame(stage, style="KpiCard.TFrame", padding=(12, 10))
         rule_card.configure(borderwidth=1, relief="solid")
-        rule_card.grid(row=2, column=0, sticky="ew", padx=12, pady=(2, 6))
+        rule_card.grid(row=1, column=0, sticky="ew", pady=(0, 10))
         rule_card.columnconfigure(0, weight=1)
 
         ttk.Label(
             rule_card,
             textvariable=self._rule_summary_var,
             style="CardText.TLabel",
-            wraplength=700,
+            wraplength=560,
             justify="left",
         ).grid(row=0, column=0, sticky="w")
 
         export_box = ttk.Frame(rule_card, style="Card.TFrame")
-        export_box.grid(row=0, column=1, sticky="e", padx=(12, 0))
+        export_box.grid(row=1, column=0, sticky="w", pady=(8, 0))
         ttk.Button(
             export_box,
             text="Use as Active Log",
@@ -498,9 +287,9 @@ class QueryPanel(BasePanel):
             command=self._export_cases_csv,
         ).pack(side="left")
 
-        # row 3: results notebook (Matched Cases, Event Evidence, Batch Suite Summary)
-        self._result_tabs = ttk.Notebook(self)
-        self._result_tabs.grid(row=3, column=0, sticky="nsew", padx=12, pady=(0, 12))
+        # row 2: results notebook (Matched Cases, Event Evidence, Batch Suite Summary, Filtered Event Log)
+        self._result_tabs = ttk.Notebook(stage)
+        self._result_tabs.grid(row=2, column=0, sticky="nsew")
         self._result_tabs.bind("<<NotebookTabChanged>>", self._on_result_tab_changed)
 
         # tab A: matched cases (paginated)
@@ -514,33 +303,33 @@ class QueryPanel(BasePanel):
         case_search_entry = ttk.Entry(
             cases_toolbar,
             textvariable=self._case_search_var,
-            width=26,
+            width=22,
         )
         case_search_entry.pack(side="left", padx=(0, 6))
         case_search_entry.bind("<Return>", lambda _e: self._apply_matched_case_search())
         ttk.Button(
             cases_toolbar,
             text="Filter",
-            style="Secondary.TButton",
+            style="AppSecondary.TButton",
             command=self._apply_matched_case_search,
         ).pack(side="left", padx=(0, 6))
         ttk.Button(
             cases_toolbar,
-            text="Open Selected Case in Explorer",
-            style="Primary.TButton",
+            text="Open Case",
+            style="AppPrimary.TButton",
             command=self._open_selected_case,
         ).pack(side="left", padx=(0, 10))
 
         ttk.Button(
             cases_toolbar,
             text="Next >",
-            style="Secondary.TButton",
+            style="AppSecondary.TButton",
             command=lambda: self._change_cases_page(1),
         ).pack(side="right")
         ttk.Button(
             cases_toolbar,
             text="< Prev",
-            style="Secondary.TButton",
+            style="AppSecondary.TButton",
             command=lambda: self._change_cases_page(-1),
         ).pack(side="right", padx=(0, 4))
         ttk.Label(cases_toolbar, textvariable=self._cases_hint_var).pack(side="right", padx=(0, 10))
@@ -553,7 +342,6 @@ class QueryPanel(BasePanel):
         self._ensure_cases_treeview(
             ["case_id", "variant_name", "event_count", "duration_days", "start_time", "end_time"]
         )
-
         self._result_tabs.add(cases_tab, text="Matched Cases")
 
         # tab B: event evidence (paginated + lazy-rendered)
@@ -565,18 +353,18 @@ class QueryPanel(BasePanel):
         evidence_bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         ttk.Label(
             evidence_bar,
-            text="Event rows proving why the matched cases satisfied the rule.",
+            text="Rows or summaries showing why cases matched this rule.",
         ).pack(side="left")
         ttk.Button(
             evidence_bar,
             text="Next >",
-            style="Secondary.TButton",
+            style="AppSecondary.TButton",
             command=lambda: self._change_evidence_page(1),
         ).pack(side="right")
         ttk.Button(
             evidence_bar,
             text="< Prev",
-            style="Secondary.TButton",
+            style="AppSecondary.TButton",
             command=lambda: self._change_evidence_page(-1),
         ).pack(side="right", padx=(0, 4))
         ttk.Label(evidence_bar, textvariable=self._evidence_hint_var).pack(side="right", padx=(0, 10))
@@ -587,16 +375,15 @@ class QueryPanel(BasePanel):
         self._evidence_holder.columnconfigure(0, weight=1)
         self._evidence_tree = None
         self._ensure_evidence_treeview(["case_id", "timestamp", "activity", "lifecycle", "resource"])
-
         self._result_tabs.add(evidence_tab, text="Event Evidence")
 
-        # tab C: batch suite results (for FBPM Chapter 11 summary)
+        # tab C: batch suite results
         suite_tab = ttk.Frame(self._result_tabs, padding=8)
         suite_tab.rowconfigure(1, weight=1)
         suite_tab.columnconfigure(0, weight=1)
         ttk.Label(
             suite_tab,
-            text="Click any row below to inspect its matched cases and event evidence.",
+            text="Click any row below to inspect its matched cases and evidence.",
         ).grid(row=0, column=0, sticky="w", pady=(0, 6))
 
         suite_container, self._suite_tree = self.create_scrollable_treeview(
@@ -619,7 +406,7 @@ class QueryPanel(BasePanel):
                 "Mean Duration (days)",
                 "Rule Applied",
             ),
-            column_widths=(260, 100, 95, 105, 80, 125, 340),
+            column_widths=(240, 95, 95, 100, 80, 120, 310),
         )
         suite_container.grid(row=1, column=0, sticky="nsew")
         self._suite_tree.bind("<<TreeviewSelect>>", self._on_suite_row_selected)
@@ -634,18 +421,18 @@ class QueryPanel(BasePanel):
         events_bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         ttk.Label(
             events_bar,
-            text="Paginated preview of events retained by the current filter (lazy-loaded).",
+            text="Paginated preview of retained events (lazy-loaded).",
         ).pack(side="left")
         ttk.Button(
             events_bar,
             text="Next >",
-            style="Secondary.TButton",
+            style="AppSecondary.TButton",
             command=lambda: self._change_events_page(1),
         ).pack(side="right")
         ttk.Button(
             events_bar,
             text="< Prev",
-            style="Secondary.TButton",
+            style="AppSecondary.TButton",
             command=lambda: self._change_events_page(-1),
         ).pack(side="right", padx=(0, 4))
         ttk.Label(events_bar, textvariable=self._events_hint_var).pack(side="right", padx=(0, 10))
@@ -658,10 +445,211 @@ class QueryPanel(BasePanel):
         self._ensure_events_treeview(
             ["case:concept:name", "concept:name", "time:timestamp", "lifecycle:transition", "org:resource"]
         )
-
         self._result_tabs.add(events_tab, text="Filtered Event Log")
 
         self._update_control_states()
+
+    def _build_parameter_groups(self, parent):
+        """create modular input groups that are shown only when needed by the selected rule."""
+        self._grp_activity_a = ttk.Frame(parent, style="Card.TFrame")
+        ttk.Label(self._grp_activity_a, text="Activity A:", style="CardText.TLabel").pack(anchor="w")
+        self._activity_a_combo = ttk.Combobox(self._grp_activity_a, textvariable=self._activity_a_var)
+        self._activity_a_combo.pack(fill="x", pady=(2, 6))
+
+        self._grp_activity_b = ttk.Frame(parent, style="Card.TFrame")
+        ttk.Label(self._grp_activity_b, text="Activity B:", style="CardText.TLabel").pack(anchor="w")
+        self._activity_b_combo = ttk.Combobox(self._grp_activity_b, textvariable=self._activity_b_var)
+        self._activity_b_combo.pack(fill="x", pady=(2, 6))
+
+        self._grp_position = ttk.Frame(parent, style="Card.TFrame")
+        ttk.Label(self._grp_position, text="Endpoint Position:", style="CardText.TLabel").pack(anchor="w")
+        self._position_combo = ttk.Combobox(
+            self._grp_position,
+            textvariable=self._position_var,
+            values=["last", "first", "both"],
+            state="readonly",
+        )
+        self._position_combo.pack(fill="x", pady=(2, 6))
+        self._position_combo.bind("<<ComboboxSelected>>", lambda _e: self._update_control_states())
+
+        self._grp_min_occ = ttk.Frame(parent, style="Card.TFrame")
+        ttk.Label(self._grp_min_occ, text="Min Occurrences:", style="CardText.TLabel").pack(anchor="w")
+        self._min_occ_spin = ttk.Spinbox(
+            self._grp_min_occ,
+            from_=1,
+            to=100,
+            textvariable=self._min_occ_var,
+        )
+        self._min_occ_spin.pack(fill="x", pady=(2, 6))
+
+        self._grp_lifecycle = ttk.Frame(parent, style="Card.TFrame")
+        ttk.Label(self._grp_lifecycle, text="Lifecycle:", style="CardText.TLabel").pack(anchor="w")
+        self._lifecycle_combo = ttk.Combobox(
+            self._grp_lifecycle,
+            textvariable=self._lifecycle_var,
+            values=["any", "complete", "start", "schedule", "abort"],
+        )
+        self._lifecycle_combo.pack(fill="x", pady=(2, 6))
+
+        # date range group
+        self._grp_dates = ttk.Frame(parent, style="Card.TFrame")
+        ttk.Label(self._grp_dates, text="Start Date (YYYY-MM-DD):", style="CardText.TLabel").pack(anchor="w")
+        self._start_date_entry = ttk.Entry(self._grp_dates, textvariable=self._start_date_var)
+        self._start_date_entry.pack(fill="x", pady=(2, 6))
+
+        ttk.Label(self._grp_dates, text="End Date (YYYY-MM-DD):", style="CardText.TLabel").pack(anchor="w")
+        self._end_date_entry = ttk.Entry(self._grp_dates, textvariable=self._end_date_var)
+        self._end_date_entry.pack(fill="x", pady=(2, 6))
+
+        date_sub = ttk.Frame(self._grp_dates, style="Card.TFrame")
+        date_sub.pack(fill="x", pady=(0, 6))
+        date_sub.columnconfigure(0, weight=2)
+        date_sub.columnconfigure(1, weight=1)
+        ttk.Label(date_sub, text="Filter Mode:", style="CardText.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(date_sub, text="Timezone:", style="CardText.TLabel").grid(row=0, column=1, sticky="w", padx=(6, 0))
+        self._date_mode_combo = ttk.Combobox(
+            date_sub,
+            textvariable=self._date_mode_var,
+            values=["events", "cases_with_events", "cases_starting", "cases_contained"],
+            state="readonly",
+        )
+        self._date_mode_combo.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        self._tz_mode_combo = ttk.Combobox(
+            date_sub,
+            textvariable=self._tz_mode_var,
+            values=["original", "utc"],
+            state="readonly",
+            width=9,
+        )
+        self._tz_mode_combo.grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=(2, 0))
+
+        # duration group
+        self._grp_duration = ttk.Frame(parent, style="Card.TFrame")
+        ttk.Label(self._grp_duration, text="Duration Condition:", style="CardText.TLabel").pack(anchor="w")
+        self._duration_op_combo = ttk.Combobox(
+            self._grp_duration,
+            textvariable=self._duration_op_var,
+            values=["none", "<=", "<", ">=", ">"],
+            state="readonly",
+        )
+        self._duration_op_combo.pack(fill="x", pady=(2, 6))
+        self._duration_op_combo.bind("<<ComboboxSelected>>", lambda _e: self._update_control_states())
+
+        self._grp_threshold = ttk.Frame(self._grp_duration, style="Card.TFrame")
+        ttk.Label(self._grp_threshold, text="Threshold (days):", style="CardText.TLabel").pack(anchor="w")
+        self._threshold_entry = ttk.Entry(self._grp_threshold, textvariable=self._threshold_days_var)
+        self._threshold_entry.pack(fill="x", pady=(2, 6))
+
+        self._grp_pair_mode = ttk.Frame(self._grp_duration, style="Card.TFrame")
+        ttk.Label(self._grp_pair_mode, text="A -> B Pair Mode:", style="CardText.TLabel").pack(anchor="w")
+        self._pair_mode_combo = ttk.Combobox(
+            self._grp_pair_mode,
+            textvariable=self._pair_mode_var,
+            values=["first_to_last", "first_to_first"],
+            state="readonly",
+        )
+        self._pair_mode_combo.pack(fill="x", pady=(2, 6))
+
+        # pattern group
+        self._grp_pattern = ttk.Frame(parent, style="Card.TFrame")
+        ttk.Label(self._grp_pattern, text="Match Mode:", style="CardText.TLabel").pack(anchor="w")
+        self._pattern_mode_combo = ttk.Combobox(
+            self._grp_pattern,
+            textvariable=self._pattern_mode_var,
+            values=["prefix", "contains", "suffix", "exact"],
+            state="readonly",
+        )
+        self._pattern_mode_combo.pack(fill="x", pady=(2, 6))
+        ttk.Label(self._grp_pattern, text="Activity Pattern:", style="CardText.TLabel").pack(anchor="w")
+        self._pattern_entry = ttk.Entry(self._grp_pattern, textvariable=self._pattern_var)
+        self._pattern_entry.pack(fill="x", pady=(2, 6))
+        self._exclude_check = ttk.Checkbutton(
+            self._grp_pattern,
+            text="Exclude matches",
+            variable=self._exclude_matches_var,
+        )
+        self._exclude_check.pack(anchor="w", pady=(0, 2))
+
+        # shared case-sensitive toggle
+        self._grp_case_sens = ttk.Frame(parent, style="Card.TFrame")
+        self._case_sens_check = ttk.Checkbutton(
+            self._grp_case_sens,
+            text="Case Sensitive",
+            variable=self._case_sensitive_var,
+        )
+        self._case_sens_check.pack(anchor="w", pady=(0, 6))
+
+        # top-k variants group
+        self._grp_top_k = ttk.Frame(parent, style="Card.TFrame")
+        ttk.Label(self._grp_top_k, text="Top-K Variants:", style="CardText.TLabel").pack(anchor="w")
+        self._top_k_spin = ttk.Spinbox(
+            self._grp_top_k,
+            from_=1,
+            to=500,
+            textvariable=self._top_k_var,
+        )
+        self._top_k_spin.pack(fill="x", pady=(2, 6))
+
+        # attribute filter group
+        self._grp_attribute = ttk.Frame(parent, style="Card.TFrame")
+        ttk.Label(self._grp_attribute, text="Attribute Column:", style="CardText.TLabel").pack(anchor="w")
+        self._attr_col_combo = ttk.Combobox(self._grp_attribute, textvariable=self._attr_col_var)
+        self._attr_col_combo.pack(fill="x", pady=(2, 6))
+
+        attr_sub = ttk.Frame(self._grp_attribute, style="Card.TFrame")
+        attr_sub.pack(fill="x", pady=(0, 6))
+        attr_sub.columnconfigure(0, weight=2)
+        attr_sub.columnconfigure(1, weight=1)
+        ttk.Label(attr_sub, text="Match Mode:", style="CardText.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(attr_sub, text="Scope:", style="CardText.TLabel").grid(row=0, column=1, sticky="w", padx=(6, 0))
+        self._attr_mode_combo = ttk.Combobox(
+            attr_sub,
+            textvariable=self._attr_mode_var,
+            values=["numeric_range", "equals", "contains"],
+            state="readonly",
+        )
+        self._attr_mode_combo.grid(row=1, column=0, sticky="ew", pady=(2, 0))
+        self._attr_mode_combo.bind("<<ComboboxSelected>>", lambda _e: self._update_control_states())
+        self._attr_scope_combo = ttk.Combobox(
+            attr_sub,
+            textvariable=self._attr_scope_var,
+            values=["case", "event"],
+            state="readonly",
+            width=8,
+        )
+        self._attr_scope_combo.grid(row=1, column=1, sticky="ew", padx=(6, 0), pady=(2, 0))
+
+        ttk.Label(
+            self._grp_attribute,
+            text="Min Value / Expected Text:",
+            style="CardText.TLabel",
+        ).pack(anchor="w")
+        self._attr_min_entry = ttk.Entry(self._grp_attribute, textvariable=self._attr_min_var)
+        self._attr_min_entry.pack(fill="x", pady=(2, 6))
+
+        self._grp_attr_max = ttk.Frame(self._grp_attribute, style="Card.TFrame")
+        ttk.Label(self._grp_attr_max, text="Max Value (inclusive):", style="CardText.TLabel").pack(anchor="w")
+        self._attr_max_entry = ttk.Entry(self._grp_attr_max, textvariable=self._attr_max_var)
+        self._attr_max_entry.pack(fill="x", pady=(2, 6))
+
+        self._all_param_groups = (
+            self._grp_activity_a,
+            self._grp_activity_b,
+            self._grp_position,
+            self._grp_min_occ,
+            self._grp_lifecycle,
+            self._grp_dates,
+            self._grp_duration,
+            self._grp_pattern,
+            self._grp_case_sens,
+            self._grp_top_k,
+            self._grp_attribute,
+        )
+
+    def apply_theme(self, palette=None):
+        super().apply_theme(palette)
+        active_palette = palette or AppTheme.get_palette()
+        self._sidebar_divider.configure(bg=active_palette["BORDER"])
 
     def on_log_loaded(self, event_log):
         self._event_log = event_log
@@ -718,7 +706,7 @@ class QueryPanel(BasePanel):
         self._evidence_hint_var.set("")
         self._events_hint_var.set("")
         self._rule_summary_var.set(
-            "Configure a general-purpose query above (or choose a preset) and click 'Run Query'."
+            "Choose a filter rule on the left (or a preset) and click 'Run Query'."
         )
         if self._cases_tree is not None:
             self._cases_tree.delete(*self._cases_tree.get_children())
@@ -791,6 +779,43 @@ class QueryPanel(BasePanel):
             or (rule_code == "activity_duration" and self._duration_op_var.get() != "none")
         )
 
+        # show only the parameter groups relevant to this rule so the form never feels crowded
+        for group in self._all_param_groups:
+            group.pack_forget()
+        self._grp_threshold.pack_forget()
+        self._grp_pair_mode.pack_forget()
+        self._grp_attr_max.pack_forget()
+
+        if needs_pos:
+            self._grp_position.pack(fill="x")
+        if needs_a:
+            self._grp_activity_a.pack(fill="x")
+        if needs_b:
+            self._grp_activity_b.pack(fill="x")
+        if needs_min:
+            self._grp_min_occ.pack(fill="x")
+        if needs_lifecycle:
+            self._grp_lifecycle.pack(fill="x")
+        if needs_dates:
+            self._grp_dates.pack(fill="x")
+        if needs_dur_op:
+            self._grp_duration.pack(fill="x")
+            if needs_threshold:
+                self._grp_threshold.pack(fill="x")
+            if needs_pair_mode:
+                self._grp_pair_mode.pack(fill="x")
+        if needs_pattern:
+            self._grp_pattern.pack(fill="x")
+        if needs_attr:
+            self._grp_attribute.pack(fill="x")
+            if attr_mode == "numeric_range":
+                self._grp_attr_max.pack(fill="x")
+        if needs_case_sens:
+            self._grp_case_sens.pack(fill="x")
+        if needs_top_k:
+            self._grp_top_k.pack(fill="x")
+
+        # keep widget states synchronized as well
         self._activity_a_combo.configure(state="normal" if needs_a else "disabled")
         self._activity_b_combo.configure(state="normal" if needs_b else "disabled")
         self._position_combo.configure(state="readonly" if needs_pos else "disabled")
@@ -803,13 +828,11 @@ class QueryPanel(BasePanel):
         self._duration_op_combo.configure(state="readonly" if needs_dur_op else "disabled")
         self._threshold_entry.configure(state="normal" if needs_threshold else "disabled")
         self._pair_mode_combo.configure(state="readonly" if needs_pair_mode else "disabled")
-
         self._pattern_mode_combo.configure(state="readonly" if needs_pattern else "disabled")
         self._pattern_entry.configure(state="normal" if needs_pattern else "disabled")
         self._exclude_check.configure(state="normal" if needs_pattern else "disabled")
         self._case_sens_check.configure(state="normal" if needs_case_sens else "disabled")
         self._top_k_spin.configure(state="normal" if needs_top_k else "disabled")
-
         self._attr_col_combo.configure(state="normal" if needs_attr else "disabled")
         self._attr_mode_combo.configure(state="readonly" if needs_attr else "disabled")
         self._attr_scope_combo.configure(state="readonly" if needs_attr else "disabled")
@@ -934,6 +957,7 @@ class QueryPanel(BasePanel):
             self._suite_tree.delete(*self._suite_tree.get_children())
             for idx, (_analyzer, result) in enumerate(paired_results):
                 summary = result.to_summary_dict()
+                row_tag = "evenrow" if idx % 2 == 0 else "oddrow"
                 self._suite_tree.insert(
                     "",
                     tk.END,
@@ -947,6 +971,7 @@ class QueryPanel(BasePanel):
                         summary["Mean Duration (days)"],
                         summary["Rule"],
                     ),
+                    tags=(row_tag,),
                 )
             if paired_results:
                 self._current_analyzer, first_result = paired_results[0]
@@ -1170,41 +1195,6 @@ class QueryPanel(BasePanel):
                 f"Page {page + 1}/{total_pages} ({start_row:,}-{end_row:,} of {total:,})"
             )
 
-    def _ensure_cases_treeview(self, columns):
-        if self._cases_tree is not None and list(columns) == self._cases_columns:
-            return
-
-        self._cases_columns = list(columns)
-        for child in self._cases_table_holder.winfo_children():
-            child.destroy()
-
-        headings = [col.replace("_", " ").title() for col in columns]
-        container, self._cases_tree = self.create_scrollable_treeview(
-            self._cases_table_holder,
-            columns=columns,
-            headings=headings,
-            column_widths=[155 for _ in columns],
-        )
-        container.grid(row=0, column=0, sticky="nsew")
-        self._cases_tree.bind("<Double-1>", lambda _e: self._open_selected_case())
-
-    def _ensure_evidence_treeview(self, columns):
-        if self._evidence_tree is not None and list(columns) == self._evidence_columns:
-            return
-
-        self._evidence_columns = list(columns)
-        for child in self._evidence_holder.winfo_children():
-            child.destroy()
-
-        headings = [col.replace("_", " ").title() for col in columns]
-        container, self._evidence_tree = self.create_scrollable_treeview(
-            self._evidence_holder,
-            columns=columns,
-            headings=headings,
-            column_widths=[160 for _ in columns],
-        )
-        container.grid(row=0, column=0, sticky="nsew")
-
     def _change_events_page(self, delta):
         if self._current_result is None:
             return
@@ -1266,6 +1256,41 @@ class QueryPanel(BasePanel):
         self._events_hint_var.set(
             f"Page {page + 1}/{total_pages} ({start_row:,}-{end_row:,} of {total:,} events)"
         )
+
+    def _ensure_cases_treeview(self, columns):
+        if self._cases_tree is not None and list(columns) == self._cases_columns:
+            return
+
+        self._cases_columns = list(columns)
+        for child in self._cases_table_holder.winfo_children():
+            child.destroy()
+
+        headings = [col.replace("_", " ").title() for col in columns]
+        container, self._cases_tree = self.create_scrollable_treeview(
+            self._cases_table_holder,
+            columns=columns,
+            headings=headings,
+            column_widths=[145 for _ in columns],
+        )
+        container.grid(row=0, column=0, sticky="nsew")
+        self._cases_tree.bind("<Double-1>", lambda _e: self._open_selected_case())
+
+    def _ensure_evidence_treeview(self, columns):
+        if self._evidence_tree is not None and list(columns) == self._evidence_columns:
+            return
+
+        self._evidence_columns = list(columns)
+        for child in self._evidence_holder.winfo_children():
+            child.destroy()
+
+        headings = [col.replace("_", " ").title() for col in columns]
+        container, self._evidence_tree = self.create_scrollable_treeview(
+            self._evidence_holder,
+            columns=columns,
+            headings=headings,
+            column_widths=[155 for _ in columns],
+        )
+        container.grid(row=0, column=0, sticky="nsew")
 
     def _ensure_events_treeview(self, columns):
         if self._events_tree is not None and list(columns) == self._events_columns:

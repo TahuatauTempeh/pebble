@@ -1,9 +1,12 @@
-# main desktop application controller window
-# coordinates polymorphic BasePanel tabs, xes loading, background tasks, and status bar
+# main desktop application controller window for Pebble
+# coordinates Disco-inspired workspace views, xes loading, live themes, and background tasks
 
+import os
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+
+from PIL import Image, ImageTk
 
 from core.log_loader import EventLogLoader
 from core.log_overview import LogOverviewCalculator
@@ -16,17 +19,19 @@ from ui.worker import BackgroundTaskRunner, ProcessTaskRunner
 
 
 class ProcessMiningApp:
-    """main controller class for the general-purpose pm4py desktop application."""
+    """main controller class for the Pebble process mining desktop application."""
+
+    _NAV_LABELS = ("Overview", "Filter & Query", "Cases", "Discovery")
 
     # constructor
     def __init__(self, root):
         # attributes
         self._root = root
-        self._root.title("Process Mining Workbench — PM4Py (General-Purpose XES Analyzer & Discovery)")
-        self._root.geometry("1260x820")
-        self._root.minsize(1040, 680)
+        self._root.title("Pebble — Process Mining")
+        self._root.geometry("1320x840")
+        self._root.minsize(1080, 680)
 
-        AppTheme.apply(self._root)
+        AppTheme.apply(self._root, AppTheme.DEFAULT_THEME)
 
         self._log_loader = EventLogLoader()
         self._overview_calculator = LogOverviewCalculator()
@@ -36,13 +41,18 @@ class ProcessMiningApp:
         self._original_log = None
         self._active_log = None
         self._panels = []
+        self._nav_buttons = []
+        self._active_panel_index = 0
         self._dirty_panels = set()
         self._elapsed_job = None
+        self._busy_ui_active = False
         self._task_start_time = 0.0
+        self._brand_logo_photo = None
 
-        self._file_badge_var = tk.StringVar(value="Active Log: None")
-        self._status_var = tk.StringVar(value="Ready. Open an XES or XES.GZ event log to start.")
+        self._file_badge_var = tk.StringVar(value="No log loaded")
+        self._status_var = tk.StringVar(value="Ready. Import an XES or XES.GZ event log to start.")
         self._elapsed_var = tk.StringVar(value="")
+        self._theme_var = tk.StringVar(value=AppTheme.get_current_theme_name())
 
         self._build_layout()
         self._root.protocol("WM_DELETE_WINDOW", self._on_close)
@@ -53,38 +63,30 @@ class ProcessMiningApp:
 
     # methods
     def _build_layout(self):
+        palette = AppTheme.get_palette()
         self._root.columnconfigure(0, weight=1)
-        self._root.rowconfigure(1, weight=1)
+        self._root.rowconfigure(2, weight=1)
 
-        # header bar
-        header = tk.Frame(self._root, bg=AppTheme.BG_HEADER, padx=16, pady=10)
-        header.grid(row=0, column=0, sticky="ew")
-        header.columnconfigure(1, weight=1)
+        # top bar: soft Disco-inspired unified header + navigation + theme selector
+        self._header_bar = tk.Frame(self._root, bg=palette["BG_HEADER"], padx=16, pady=10)
+        self._header_bar.grid(row=0, column=0, sticky="ew")
+        self._header_bar.columnconfigure(1, weight=1)
 
-        title_box = tk.Frame(header, bg=AppTheme.BG_HEADER)
-        title_box.grid(row=0, column=0, sticky="w")
-        ttk.Label(
-            title_box,
-            text="Process Mining Workbench",
+        # left cluster: brand + import/restore + dataset summary
+        self._header_left = tk.Frame(self._header_bar, bg=palette["BG_HEADER"])
+        self._header_left.grid(row=0, column=0, sticky="w")
+
+        self._brand_label = ttk.Label(
+            self._header_left,
+            text="Pebble",
             style="Title.TLabel",
-        ).pack(anchor="w")
-        ttk.Label(
-            title_box,
-            text="General-Purpose XES Analytics, Case Explorer, Process Discovery & Model Evaluation (PM4Py)",
-            style="Subtitle.TLabel",
-        ).pack(anchor="w")
-
-        ttk.Label(
-            header,
-            textvariable=self._file_badge_var,
-            style="Subtitle.TLabel",
-        ).grid(row=0, column=1, sticky="e", padx=(12, 16))
-
-        header_actions = tk.Frame(header, bg=AppTheme.BG_HEADER)
-        header_actions.grid(row=0, column=2, sticky="e")
+            compound="image",
+        )
+        self._refresh_brand_logo(palette)
+        self._brand_label.pack(side="left", padx=(0, 14))
 
         self._open_btn = ttk.Button(
-            header_actions,
+            self._header_left,
             text="Import XES / .GZ...",
             style="HeaderPrimary.TButton",
             command=self._prompt_open_xes,
@@ -92,29 +94,64 @@ class ProcessMiningApp:
         self._open_btn.pack(side="left", padx=(0, 8))
 
         self._restore_btn = ttk.Button(
-            header_actions,
-            text="Restore Original Log",
+            self._header_left,
+            text="Restore Log",
             style="HeaderSecondary.TButton",
             command=self._restore_original_log,
             state="disabled",
         )
-        self._restore_btn.pack(side="left", padx=(0, 8))
+        self._restore_btn.pack(side="left", padx=(0, 12))
+
+        ttk.Label(
+            self._header_left,
+            textvariable=self._file_badge_var,
+            style="Subtitle.TLabel",
+        ).pack(side="left")
+
+        # center cluster: clean Disco-style view switchers
+        self._nav_container = tk.Frame(self._header_bar, bg=palette["BG_HEADER"])
+        self._nav_container.grid(row=0, column=1, padx=16)
+
+        # right cluster: theme switcher + about
+        self._header_right = tk.Frame(self._header_bar, bg=palette["BG_HEADER"])
+        self._header_right.grid(row=0, column=2, sticky="e")
+
+        ttk.Label(
+            self._header_right,
+            text="Theme:",
+            style="Subtitle.TLabel",
+        ).pack(side="left", padx=(0, 6))
+        self._theme_combo = ttk.Combobox(
+            self._header_right,
+            textvariable=self._theme_var,
+            values=AppTheme.get_theme_names(),
+            state="readonly",
+            width=13,
+        )
+        self._theme_combo.pack(side="left", padx=(0, 8))
+        self._theme_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_theme_changed())
 
         ttk.Button(
-            header_actions,
-            text="About / Versions",
+            self._header_right,
+            text="About",
             style="HeaderSecondary.TButton",
             command=self._show_about_dialog,
         ).pack(side="left")
 
-        # main tabbed notebook (manages all BasePanel subclasses polymorphically)
-        self._notebook = ttk.Notebook(self._root)
-        self._notebook.grid(row=1, column=0, sticky="nsew", padx=8, pady=(8, 4))
+        # subtle hairline border below header
+        self._header_divider = tk.Frame(self._root, height=1, bg=palette["BORDER"])
+        self._header_divider.grid(row=1, column=0, sticky="ew")
 
-        self._overview_panel = OverviewPanel(self._notebook, self)
-        self._query_panel = QueryPanel(self._notebook, self)
-        self._explorer_panel = CaseExplorerPanel(self._notebook, self)
-        self._discovery_panel = DiscoveryPanel(self._notebook, self)
+        # main workspace container holding all polymorphic BasePanel views
+        self._content_frame = ttk.Frame(self._root)
+        self._content_frame.grid(row=2, column=0, sticky="nsew")
+        self._content_frame.columnconfigure(0, weight=1)
+        self._content_frame.rowconfigure(0, weight=1)
+
+        self._overview_panel = OverviewPanel(self._content_frame, self)
+        self._query_panel = QueryPanel(self._content_frame, self)
+        self._explorer_panel = CaseExplorerPanel(self._content_frame, self)
+        self._discovery_panel = DiscoveryPanel(self._content_frame, self)
 
         self._panels = [
             self._overview_panel,
@@ -122,13 +159,26 @@ class ProcessMiningApp:
             self._explorer_panel,
             self._discovery_panel,
         ]
-        for panel in self._panels:
-            self._notebook.add(panel, text=panel.get_tab_title())
-        self._notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        for idx, (panel, nav_label) in enumerate(zip(self._panels, self._NAV_LABELS)):
+            panel.grid(row=0, column=0, sticky="nsew")
+            nav_btn = ttk.Button(
+                self._nav_container,
+                text=nav_label,
+                style="Nav.TButton",
+                command=lambda target_idx=idx: self.select_panel(target_idx),
+            )
+            nav_btn.pack(side="left", padx=3)
+            self._nav_buttons.append(nav_btn)
 
-        # bottom status bar + elapsed timer + cancel button + indeterminate progress bar
-        status_bar = ttk.Frame(self._root, padding=(12, 6))
-        status_bar.grid(row=2, column=0, sticky="ew")
+        self.select_panel(0)
+
+        # subtle hairline border above status bar
+        self._status_divider = tk.Frame(self._root, height=1, bg=palette["BORDER"])
+        self._status_divider.grid(row=3, column=0, sticky="ew")
+
+        # bottom status bar + elapsed timer + cancel button + progress bar
+        status_bar = ttk.Frame(self._root, padding=(14, 7))
+        status_bar.grid(row=4, column=0, sticky="ew")
         status_bar.columnconfigure(0, weight=1)
 
         ttk.Label(status_bar, textvariable=self._status_var).grid(row=0, column=0, sticky="w")
@@ -146,29 +196,98 @@ class ProcessMiningApp:
         self._progress_bar = ttk.Progressbar(
             status_bar,
             mode="indeterminate",
-            length=180,
+            length=170,
         )
         self._progress_bar.grid(row=0, column=3, sticky="e")
+
+    def select_panel(self, panel_or_index):
+        """switch the active workspace view cleanly and flush lazy panels."""
+        if isinstance(panel_or_index, int):
+            target_idx = panel_or_index
+        else:
+            target_idx = self._panels.index(panel_or_index)
+
+        if not (0 <= target_idx < len(self._panels)):
+            return
+
+        self._active_panel_index = target_idx
+        target_panel = self._panels[target_idx]
+        self._flush_panel_if_dirty(target_panel)
+        target_panel.tkraise()
+        self._refresh_nav_styles()
+
+    def _refresh_nav_styles(self):
+        for idx, btn in enumerate(self._nav_buttons):
+            btn.configure(
+                style="NavActive.TButton" if idx == self._active_panel_index else "Nav.TButton"
+            )
+
+    def _on_theme_changed(self):
+        """apply a newly selected visual theme across every panel in real time."""
+        self.apply_theme(self._theme_var.get())
+
+    def apply_theme(self, theme_name):
+        """programmatically switch the active application theme."""
+        AppTheme.apply(self._root, theme_name)
+        self._theme_var.set(AppTheme.get_current_theme_name())
+        palette = AppTheme.get_palette()
+
+        for frame in (
+            self._header_bar,
+            self._header_left,
+            self._nav_container,
+            self._header_right,
+        ):
+            frame.configure(bg=palette["BG_HEADER"])
+
+        for divider in (self._header_divider, self._status_divider):
+            divider.configure(bg=palette["BORDER"])
+
+        self._refresh_brand_logo(palette)
+        self._refresh_nav_styles()
+        for panel in self._panels:
+            panel.apply_theme(palette)
+        self.set_status(f"Switched theme to '{AppTheme.get_current_theme_name()}'.")
+
+    def _refresh_brand_logo(self, palette):
+        """load assets/pebble_logo.png, tint it to HEADER_TEXT, and display it in the header."""
+        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        logo_path = os.path.join(project_root, "assets", "pebble_logo.png")
+        if not os.path.exists(logo_path):
+            self._brand_logo_photo = None
+            self._brand_label.configure(image="", compound="none")
+            return
+
+        try:
+            rgba = Image.open(logo_path).convert("RGBA")
+            target_height = 30
+            target_width = max(1, int(round(rgba.width * (target_height / rgba.height))))
+            resized = rgba.resize((target_width, target_height), Image.Resampling.LANCZOS)
+            alpha = resized.getchannel("A")
+
+            hex_color = palette["HEADER_TEXT"].lstrip("#")
+            rgb = tuple(int(hex_color[i:i + 2], 16) for i in (0, 2, 4))
+            tinted = Image.new("RGBA", resized.size, rgb + (0,))
+            tinted.putalpha(alpha)
+
+            self._brand_logo_photo = ImageTk.PhotoImage(tinted, master=self._root)
+            self._brand_label.configure(image=self._brand_logo_photo, compound="image")
+        except Exception:
+            self._brand_logo_photo = None
+            self._brand_label.configure(image="", compound="none")
 
     def set_status(self, message):
         self._status_var.set(message)
 
     def set_latest_analysis_result(self, analysis_result):
-        """share the most recent analysis output with the Case Explorer tab."""
+        """share the most recent analysis output with the Case Explorer view."""
         self._explorer_panel.set_analysis_context(analysis_result)
 
     def open_case_in_explorer(self, case_id, analysis_result=None):
-        """switch to the Case Explorer tab and load a specific case trace."""
+        """switch to the Cases view and load a specific case trace."""
         self._flush_panel_if_dirty(self._explorer_panel)
         self._explorer_panel.inspect_case(case_id, analysis_result=analysis_result)
-        self._notebook.select(self._explorer_panel)
-
-    def _on_tab_changed(self, _event):
-        if self._active_log is None or not self._dirty_panels:
-            return
-        selected_idx = self._notebook.index(self._notebook.select())
-        if 0 <= selected_idx < len(self._panels):
-            self._flush_panel_if_dirty(self._panels[selected_idx])
+        self.select_panel(self._explorer_panel)
 
     def _flush_panel_if_dirty(self, panel):
         if panel in self._dirty_panels and self._active_log is not None:
@@ -246,15 +365,24 @@ class ProcessMiningApp:
             self._end_busy_ui()
 
     def _begin_busy_ui(self, allow_cancel=False):
+        if self._elapsed_job is not None:
+            try:
+                self._root.after_cancel(self._elapsed_job)
+            except Exception:
+                pass
+            self._elapsed_job = None
+
+        self._busy_ui_active = True
         self._progress_bar.start(12)
         self._open_btn.configure(state="disabled")
         self._restore_btn.configure(state="disabled")
         self._cancel_btn.configure(state="normal" if allow_cancel else "disabled")
         self._task_start_time = time.perf_counter()
         self._elapsed_var.set("Elapsed: 0s")
-        self._tick_elapsed_timer()
+        self._elapsed_job = self._root.after(250, self._tick_elapsed_timer)
 
     def _end_busy_ui(self):
+        self._busy_ui_active = False
         if self._elapsed_job is not None:
             try:
                 self._root.after_cancel(self._elapsed_job)
@@ -268,10 +396,14 @@ class ProcessMiningApp:
         self._sync_restore_button()
 
     def _tick_elapsed_timer(self):
-        if self._task_runner.is_busy() or self._process_runner.is_busy():
+        if self._busy_ui_active:
             seconds = int(time.perf_counter() - self._task_start_time)
-            self._elapsed_var.set(f"Elapsed: {seconds}s")
-            self._elapsed_job = self._root.after(1000, self._tick_elapsed_timer)
+            if seconds >= 60:
+                mins, secs = divmod(seconds, 60)
+                self._elapsed_var.set(f"Elapsed: {mins}m {secs:02d}s")
+            else:
+                self._elapsed_var.set(f"Elapsed: {seconds}s")
+            self._elapsed_job = self._root.after(250, self._tick_elapsed_timer)
         else:
             self._elapsed_job = None
 
@@ -303,17 +435,15 @@ class ProcessMiningApp:
 
     def _apply_active_log(self, event_log, is_sublog=False):
         self._active_log = event_log
-        prefix = "Active Sublog" if is_sublog else "Active Log"
+        prefix = "Sublog" if is_sublog else "Log"
         self._file_badge_var.set(
             f"{prefix}: {event_log.get_file_name()} "
             f"({event_log.get_total_cases():,} cases, "
-            f"{event_log.get_total_events():,} events, "
-            f"{event_log.get_unique_variant_count():,} variants)"
+            f"{event_log.get_total_events():,} events)"
         )
         self._dirty_panels = set(self._panels)
-        current_idx = self._notebook.index(self._notebook.select())
-        if 0 <= current_idx < len(self._panels):
-            self._flush_panel_if_dirty(self._panels[current_idx])
+        if 0 <= self._active_panel_index < len(self._panels):
+            self._flush_panel_if_dirty(self._panels[self._active_panel_index])
         self._sync_restore_button()
 
     def activate_sublog(self, sublog_data):
@@ -378,8 +508,8 @@ class ProcessMiningApp:
     def _show_about_dialog(self):
         env_info = self._overview_calculator.get_environment_info()
         about_message = (
-            "Process Mining Workbench (PM4Py)\n"
-            "General-Purpose Desktop Application — Stage 1 & Stage 2\n\n"
+            "Pebble — Process Mining Desktop Workbench (PM4Py)\n"
+            f"Active Theme: {AppTheme.get_current_theme_name()}\n\n"
             "Environment Versions (Reproducibility):\n"
             f"- Python: {env_info['python_version']}\n"
             f"- PM4Py: {env_info['pm4py_version']}\n"
@@ -387,12 +517,12 @@ class ProcessMiningApp:
             f"- Matplotlib: {env_info['matplotlib_version']}\n"
             f"- Platform: {env_info['platform']}\n\n"
             "Capabilities:\n"
-            "- XES / XES.GZ import, validation, and trace sorting\n"
-            "- General-purpose case query builder, variants, date/duration filters & Ch. 11 presets\n"
+            "- XES / XES.GZ import with original timezone preservation & trace sorting\n"
+            "- General-purpose case/event query filters, attributes, lifecycles & top-K variants\n"
             "- Sublog chaining and .xes / .xes.gz export\n"
             "- Case Explorer with full ordered traces and CSV export\n"
             "- Process Discovery (Alpha Miner, Heuristics Miner & Inductive Miner)\n"
             "- Petri net visualization (zoom/fit + PNG/SVG export)\n"
             "- Soundness check, 4 quality dimensions & multi-miner comparison table"
         )
-        messagebox.showinfo("About Process Mining Workbench", about_message)
+        messagebox.showinfo("About Pebble", about_message)

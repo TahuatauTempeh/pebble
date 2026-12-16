@@ -1,0 +1,56 @@
+# Pebble User Guide
+
+**Pebble** works with any valid `.xes` or `.xes.gz` event log (e.g., BPI Challenge logs, Sepsis Cases, port logistics, or custom event logs).
+
+## Top Bar & Themes
+
+- **Import XES / .GZ...**: Open any plain `.xes` or gzip-compressed `.xes.gz` event log. Pebble automatically validates required attributes (`case:concept:name`, `concept:name`, `time:timestamp`), extracts raw XML wall-clock timezone offsets before UTC normalization, and sorts traces stably.
+- **Restore Log**: When working inside a filtered sublog, click **Restore Log** to switch back to the full imported dataset.
+- **Navigation**: Switch seamlessly between **Overview**, **Filter & Query**, **Cases**, and **Discovery**.
+- **Theme Switcher**: Switch live between 5 UI themes:
+  - `Disco Soft` (default soft neutral workspace)
+  - `Midnight Dark` (dark mode)
+  - `Nordic Mist`
+  - `Warm Paper`
+  - `Forest Sage`
+
+## 1. Overview
+
+Use the left **Statistics Views** sidebar to move cleanly between views:
+
+- **Global Statistics**: Total cases, total events, unique activities, case variants, mean/median cycle time, longest/shortest case extremes, time range, and detected XES attributes.
+- **Activity Frequencies**: Event counts, unique cases, event share (%), and case coverage (%) per activity.
+- **Case Durations**: Searchable, sortable (`Original Order`, `Longest First`, `Shortest First`), paginated table of individual cases; double-click or click **Inspect Case** to open a case in **Cases**.
+- **Case Variants**: Unique activity sequences ranked by frequency with case share and mean cycle time.
+- **Available Attributes**: Detected columns, data types, non-null row counts, missing %, and unique counts.
+
+## 2. Filter & Query
+
+Select a rule in the left context-aware sidebar (only fields needed for that rule appear) and click **Run Query**:
+
+- **All Cases & Cycle Time**: Baseline summary across all cases.
+- **Contains Activity** / **Does Not Contain Activity**: Case-level inclusion or exclusion with optional lifecycle filter.
+- **Endpoint Activity (First / Last / Both)**: Match cases by starting activity, ending activity, or both together.
+- **Repeated Activity** / **Repeated by Same Resource**: Find cases where an activity occurs at least *N* times (optionally executed by the same non-empty resource).
+- **Eventually Follows (A -> B)**: Non-adjacent temporal ordering within traces, with occurrence evidence.
+- **Date / Timeframe Filter**: Filter using **original log wall-clock timezone** (`original`) or `utc` across `events`, `cases_with_events`, `cases_starting`, or `cases_contained`.
+- **Activity-to-Activity Duration (A -> B)** / **Case Duration Threshold**: Compare elapsed durations against a threshold in days (`<=`, `<`, `>=`, `>`).
+- **Event Activity Filter**: Keep or exclude individual events matching an activity `prefix`, `contains`, `suffix`, or `exact` pattern.
+- **Lifecycle Filter (Transitions)**: Keep only specified `lifecycle:transition` values (e.g., `complete`, `start`) and automatically list any activities that disappeared after filtering.
+- **Attribute Filter (Numeric / Text)**: Filter any log column by inclusive numeric range (`min`/`max`), `equals`, or `contains` at either `case` or `event` scope.
+- **Top-K Frequent Variants**: Retain all cases belonging to the top-*K* most frequent variants.
+
+### Results & Sublog Workflow
+
+- **KPI Cards**: View Matched Cases, Total Cases, Percentage, **Filtered Events**, **Unique Activities**, Unique Variants, Mean Duration, and Median Duration.
+- **Subtabs**: Browse **Matched Cases**, **Event Evidence**, **Batch Suite Summary** (for quick Ch. 11 presets), and the paginated **Filtered Event Log** preview.
+- **Use as Active Log / Export**: Promote any filtered result to be the active log for chained filtering or process discovery, or export `.xes` / `.xes.gz`, Summary CSV, or Cases CSV.
+
+## 3. Cases
+
+Search cases across the full active log or latest analysis results, inspect the full ordered trace step-by-step (with timestamp tie-break preservation), and view highlighted rule evidence.
+
+## 4. Discovery
+
+- **Algorithms**: Discover Petri nets using **Alpha Miner**, **Heuristics Miner**, or **Inductive Miner**, or click **Compare All 3 Miners** for a side-by-side table showing Places, **Visible** and **Silent** transitions, Arcs, Soundness, Fitness, Precision, Generalization, and Simplicity.
+- **Interactive Viewer**: Zoom with buttons or scroll wheel/trackpad, drag to pan, switch `Left-to-Right (LR)` or `Top-to-Bottom (TB)` layout, pick `Auto`, `PM4Py Graphviz`, or `Built-in Layered` rendering, and export **PNG**, **SVG**, or **Metrics CSV**.

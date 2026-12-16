@@ -1,5 +1,5 @@
-# overview panel (F01, F02, F08): displays log status, summary metrics,
-# case variants, activity frequencies, paginated/sortable case durations, and attribute validation
+# overview panel (F01, F02, F08) styled with a clean Disco-inspired views sidebar
+# displays global metrics, activity frequencies, paginated/sortable case durations, variants, and attributes
 
 import tkinter as tk
 from tkinter import ttk
@@ -7,12 +7,20 @@ from tkinter import ttk
 from core.case_explorer import CaseExplorerService
 from core.log_overview import LogOverviewCalculator
 from ui.base_panel import BasePanel
+from ui.theme import AppTheme
 
 
 class OverviewPanel(BasePanel):
     """shows imported xes summary metrics, variants, attributes, activities, and case durations."""
 
     _PAGE_SIZE = 200
+    _SIDEBAR_VIEWS = [
+        ("overview", "Global Statistics", "Summary metrics, extremes & log mapping"),
+        ("activities", "Activity Frequencies", "Event share & case coverage per activity"),
+        ("durations", "Case Durations", "Searchable & sortable trace durations"),
+        ("variants", "Case Variants", "Unique activity sequences ranked by frequency"),
+        ("attributes", "Available Attributes", "Detected XES columns, types & completeness"),
+    ]
 
     # constructor
     def __init__(self, parent, app_controller):
@@ -27,14 +35,20 @@ class OverviewPanel(BasePanel):
         self._variant_page = 0
         self._variant_total_pages = 1
 
+        self._active_view_key = "overview"
+        self._sidebar_buttons = {}
+        self._view_frames = {}
+
         self._total_cases_var = tk.StringVar(value="-")
         self._total_events_var = tk.StringVar(value="-")
         self._unique_activities_var = tk.StringVar(value="-")
         self._unique_variants_var = tk.StringVar(value="-")
         self._mean_cycle_var = tk.StringVar(value="-")
         self._median_cycle_var = tk.StringVar(value="-")
+        self._view_title_var = tk.StringVar(value="Global Statistics")
+        self._view_subtitle_var = tk.StringVar(value="Summary metrics, extremes & log mapping")
         self._meta_info_var = tk.StringVar(
-            value="No event log loaded. Click 'Import XES / .GZ...' in the header to begin."
+            value="No event log loaded. Click 'Import XES / .GZ...' in the top bar to begin."
         )
         self._case_search_var = tk.StringVar(value="")
         self._case_sort_var = tk.StringVar(value="Original Order")
@@ -45,18 +59,72 @@ class OverviewPanel(BasePanel):
 
     # getters
     def get_tab_title(self):
-        return "1. Overview & Log Status"
+        return "Overview"
 
     # methods
     def _build_ui(self):
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(2, weight=1)
+        palette = AppTheme.get_palette()
+        self.columnconfigure(2, weight=1)
+        self.rowconfigure(0, weight=1)
 
-        # kpi cards row (6 cards including Case Variants)
-        kpi_row = ttk.Frame(self, padding=(12, 10, 12, 6))
-        kpi_row.grid(row=0, column=0, sticky="ew")
-        for col_index in range(6):
-            kpi_row.columnconfigure(col_index, weight=1)
+        # left sidebar: Disco-style section selector
+        sidebar = ttk.Frame(self, style="Sidebar.TFrame", padding=(12, 14), width=220)
+        sidebar.grid(row=0, column=0, sticky="ns")
+        sidebar.grid_propagate(False)
+        sidebar.columnconfigure(0, weight=1)
+
+        ttk.Label(
+            sidebar,
+            text="STATISTICS VIEWS",
+            style="SidebarTitle.TLabel",
+        ).grid(row=0, column=0, sticky="w", padx=4, pady=(0, 10))
+
+        for idx, (view_key, label, _subtitle) in enumerate(self._SIDEBAR_VIEWS, start=1):
+            btn = ttk.Button(
+                sidebar,
+                text=label,
+                style="SidebarItem.TButton",
+                command=lambda k=view_key: self.select_view(k),
+            )
+            btn.grid(row=idx, column=0, sticky="ew", pady=3)
+            self._sidebar_buttons[view_key] = btn
+
+        # hairline divider between sidebar and stage
+        self._sidebar_divider = tk.Frame(self, width=1, bg=palette["BORDER"])
+        self._sidebar_divider.grid(row=0, column=1, sticky="ns")
+
+        # right content stage
+        stage = ttk.Frame(self, padding=(18, 14))
+        stage.grid(row=0, column=2, sticky="nsew")
+        stage.columnconfigure(0, weight=1)
+        stage.rowconfigure(1, weight=1)
+
+        header_row = ttk.Frame(stage)
+        header_row.grid(row=0, column=0, sticky="ew", pady=(0, 12))
+        ttk.Label(
+            header_row,
+            textvariable=self._view_title_var,
+            style="SectionHeader.TLabel",
+        ).pack(anchor="w")
+        ttk.Label(
+            header_row,
+            textvariable=self._view_subtitle_var,
+        ).pack(anchor="w", pady=(2, 0))
+
+        self._stage_stack = ttk.Frame(stage)
+        self._stage_stack.grid(row=1, column=0, sticky="nsew")
+        self._stage_stack.columnconfigure(0, weight=1)
+        self._stage_stack.rowconfigure(0, weight=1)
+
+        # view 1: global statistics (spacious 3x2 KPI grid + metadata card)
+        overview_view = ttk.Frame(self._stage_stack)
+        overview_view.grid(row=0, column=0, sticky="nsew")
+        overview_view.columnconfigure(0, weight=1)
+
+        kpi_grid = ttk.Frame(overview_view)
+        kpi_grid.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+        for col_idx in range(3):
+            kpi_grid.columnconfigure(col_idx, weight=1)
 
         cards = [
             ("Total Cases", self._total_cases_var),
@@ -66,50 +134,56 @@ class OverviewPanel(BasePanel):
             ("Mean Cycle Time (days)", self._mean_cycle_var),
             ("Median Cycle Time (days)", self._median_cycle_var),
         ]
-        for col_index, (title, variable) in enumerate(cards):
-            card = self.create_kpi_card(kpi_row, title, variable)
-            card.grid(row=0, column=col_index, sticky="nsew", padx=(0 if col_index == 0 else 8, 0))
+        for idx, (title, variable) in enumerate(cards):
+            row_pos = idx // 3
+            col_pos = idx % 3
+            card = self.create_kpi_card(kpi_grid, title, variable)
+            card.grid(
+                row=row_pos,
+                column=col_pos,
+                sticky="nsew",
+                padx=(0 if col_pos == 0 else 10, 0),
+                pady=(0 if row_pos == 0 else 10, 0),
+            )
 
-        # dataset metadata, extremes & schema validation strip
         meta_frame = ttk.Labelframe(
-            self,
+            overview_view,
             text="Dataset Status, Longest / Shortest Cases & Attribute Mapping",
             style="Card.TLabelframe",
-            padding=(12, 8),
+            padding=(14, 12),
         )
-        meta_frame.grid(row=1, column=0, sticky="ew", padx=12, pady=(0, 8))
+        meta_frame.grid(row=1, column=0, sticky="ew")
         ttk.Label(
             meta_frame,
             textvariable=self._meta_info_var,
             style="CardText.TLabel",
             justify="left",
-            wraplength=1160,
+            wraplength=920,
         ).pack(anchor="w")
+        self._view_frames["overview"] = overview_view
 
-        # detail tables notebook
-        sub_notebook = ttk.Notebook(self)
-        sub_notebook.grid(row=2, column=0, sticky="nsew", padx=12, pady=(0, 12))
-
-        # sub-tab 1: activity frequencies
-        activity_tab = ttk.Frame(sub_notebook, padding=8)
-        activity_tab.rowconfigure(0, weight=1)
-        activity_tab.columnconfigure(0, weight=1)
+        # view 2: activity frequencies
+        activity_view = ttk.Frame(self._stage_stack)
+        activity_view.grid(row=0, column=0, sticky="nsew")
+        activity_view.rowconfigure(0, weight=1)
+        activity_view.columnconfigure(0, weight=1)
         activity_container, self._activity_tree = self.create_scrollable_treeview(
-            activity_tab,
+            activity_view,
             columns=("activity", "event_count", "case_count", "event_share_pct", "case_coverage_pct"),
             headings=("Activity Name", "Event Count", "Unique Cases", "Event Share (%)", "Case Coverage (%)"),
             column_widths=(360, 120, 120, 140, 150),
         )
         activity_container.grid(row=0, column=0, sticky="nsew")
-        sub_notebook.add(activity_tab, text="Activity Frequencies")
+        self._view_frames["activities"] = activity_view
 
-        # sub-tab 2: paginated case durations with search and sorting
-        case_tab = ttk.Frame(sub_notebook, padding=8)
-        case_tab.rowconfigure(1, weight=1)
-        case_tab.columnconfigure(0, weight=1)
+        # view 3: paginated case durations with search & sorting
+        case_view = ttk.Frame(self._stage_stack)
+        case_view.grid(row=0, column=0, sticky="nsew")
+        case_view.rowconfigure(1, weight=1)
+        case_view.columnconfigure(0, weight=1)
 
-        search_bar = ttk.Frame(case_tab)
-        search_bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        search_bar = ttk.Frame(case_view, padding=(0, 0, 0, 8))
+        search_bar.grid(row=0, column=0, sticky="ew")
         ttk.Label(search_bar, text="Search Case ID:").pack(side="left", padx=(0, 6))
         search_entry = ttk.Entry(search_bar, textvariable=self._case_search_var, width=24)
         search_entry.pack(side="left", padx=(0, 6))
@@ -117,11 +191,11 @@ class OverviewPanel(BasePanel):
         ttk.Button(
             search_bar,
             text="Filter",
-            style="Secondary.TButton",
+            style="AppSecondary.TButton",
             command=self._apply_case_search,
-        ).pack(side="left", padx=(0, 10))
+        ).pack(side="left", padx=(0, 12))
 
-        ttk.Label(search_bar, text="Sort:").pack(side="left", padx=(0, 4))
+        ttk.Label(search_bar, text="Sort:").pack(side="left", padx=(0, 6))
         sort_combo = ttk.Combobox(
             search_bar,
             textvariable=self._case_sort_var,
@@ -129,47 +203,48 @@ class OverviewPanel(BasePanel):
             state="readonly",
             width=15,
         )
-        sort_combo.pack(side="left", padx=(0, 8))
+        sort_combo.pack(side="left", padx=(0, 10))
         sort_combo.bind("<<ComboboxSelected>>", lambda _event: self._apply_case_search())
 
         ttk.Button(
             search_bar,
-            text="Inspect Selected Case",
-            style="Primary.TButton",
+            text="Inspect Case",
+            style="AppPrimary.TButton",
             command=self._inspect_selected_case,
         ).pack(side="left", padx=(0, 10))
 
         ttk.Button(
             search_bar,
             text="Next >",
-            style="Secondary.TButton",
+            style="AppSecondary.TButton",
             command=lambda: self._change_case_page(1),
         ).pack(side="right")
         ttk.Button(
             search_bar,
             text="< Prev",
-            style="Secondary.TButton",
+            style="AppSecondary.TButton",
             command=lambda: self._change_case_page(-1),
-        ).pack(side="right", padx=(0, 4))
+        ).pack(side="right", padx=(0, 6))
         ttk.Label(search_bar, textvariable=self._case_count_hint_var).pack(side="right", padx=(0, 10))
 
         case_container, self._case_tree = self.create_scrollable_treeview(
-            case_tab,
+            case_view,
             columns=("case_id", "variant_name", "event_count", "duration_days", "start_time", "end_time"),
             headings=("Case ID", "Variant", "Events", "Cycle Time (days)", "Start Timestamp", "End Timestamp"),
             column_widths=(170, 100, 75, 130, 220, 220),
         )
         case_container.grid(row=1, column=0, sticky="nsew")
         self._case_tree.bind("<Double-1>", lambda _event: self._inspect_selected_case())
-        sub_notebook.add(case_tab, text="Case Durations")
+        self._view_frames["durations"] = case_view
 
-        # sub-tab 3: case variants (paginated)
-        variant_tab = ttk.Frame(sub_notebook, padding=8)
-        variant_tab.rowconfigure(1, weight=1)
-        variant_tab.columnconfigure(0, weight=1)
+        # view 4: case variants (paginated)
+        variant_view = ttk.Frame(self._stage_stack)
+        variant_view.grid(row=0, column=0, sticky="nsew")
+        variant_view.rowconfigure(1, weight=1)
+        variant_view.columnconfigure(0, weight=1)
 
-        variant_bar = ttk.Frame(variant_tab)
-        variant_bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        variant_bar = ttk.Frame(variant_view, padding=(0, 0, 0, 8))
+        variant_bar.grid(row=0, column=0, sticky="ew")
         ttk.Label(
             variant_bar,
             text="Unique activity sequences ranked by frequency.",
@@ -177,38 +252,66 @@ class OverviewPanel(BasePanel):
         ttk.Button(
             variant_bar,
             text="Next >",
-            style="Secondary.TButton",
+            style="AppSecondary.TButton",
             command=lambda: self._change_variant_page(1),
         ).pack(side="right")
         ttk.Button(
             variant_bar,
             text="< Prev",
-            style="Secondary.TButton",
+            style="AppSecondary.TButton",
             command=lambda: self._change_variant_page(-1),
-        ).pack(side="right", padx=(0, 4))
+        ).pack(side="right", padx=(0, 6))
         ttk.Label(variant_bar, textvariable=self._variant_hint_var).pack(side="right", padx=(0, 10))
 
         variant_container, self._variant_tree = self.create_scrollable_treeview(
-            variant_tab,
+            variant_view,
             columns=("variant_name", "case_count", "case_share_pct", "mean_duration_days", "variant_trace"),
             headings=("Variant Name", "Cases", "Share (%)", "Mean Cycle (days)", "Activity Sequence"),
-            column_widths=(115, 85, 95, 130, 640),
+            column_widths=(115, 85, 95, 130, 620),
         )
         variant_container.grid(row=1, column=0, sticky="nsew")
-        sub_notebook.add(variant_tab, text="Case Variants")
+        self._view_frames["variants"] = variant_view
 
-        # sub-tab 4: available attributes
-        attr_tab = ttk.Frame(sub_notebook, padding=8)
-        attr_tab.rowconfigure(0, weight=1)
-        attr_tab.columnconfigure(0, weight=1)
+        # view 5: available attributes
+        attr_view = ttk.Frame(self._stage_stack)
+        attr_view.grid(row=0, column=0, sticky="nsew")
+        attr_view.rowconfigure(0, weight=1)
+        attr_view.columnconfigure(0, weight=1)
         attr_container, self._attr_tree = self.create_scrollable_treeview(
-            attr_tab,
+            attr_view,
             columns=("attribute", "dtype", "non_null_count", "missing_pct", "unique_values"),
             headings=("Attribute Column", "Data Type", "Non-Null Rows", "Missing (%)", "Unique Values"),
             column_widths=(280, 180, 130, 120, 130),
         )
         attr_container.grid(row=0, column=0, sticky="nsew")
-        sub_notebook.add(attr_tab, text="Available Attributes")
+        self._view_frames["attributes"] = attr_view
+
+        self.select_view("overview")
+
+    def select_view(self, view_key):
+        """switch the active sidebar section view cleanly."""
+        if view_key not in self._view_frames:
+            return
+        self._active_view_key = view_key
+        for key, label, subtitle in self._SIDEBAR_VIEWS:
+            if key == view_key:
+                self._view_title_var.set(label)
+                self._view_subtitle_var.set(subtitle)
+                break
+        self._view_frames[view_key].tkraise()
+        self._refresh_sidebar_styles()
+
+    def _refresh_sidebar_styles(self):
+        for key, btn in self._sidebar_buttons.items():
+            btn.configure(
+                style="SidebarItemActive.TButton" if key == self._active_view_key else "SidebarItem.TButton"
+            )
+
+    def apply_theme(self, palette=None):
+        super().apply_theme(palette)
+        active_palette = palette or AppTheme.get_palette()
+        self._sidebar_divider.configure(bg=active_palette["BORDER"])
+        self._refresh_sidebar_styles()
 
     def on_log_loaded(self, event_log):
         self._event_log = event_log

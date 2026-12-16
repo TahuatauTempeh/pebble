@@ -1,13 +1,15 @@
-# abstract base panel for every tab view in the desktop application
-# enables ProcessMiningApp to manage all tabs polymorphically
+# abstract base panel for every workspace view in Pebble
+# enables ProcessMiningApp to manage views and theme switches polymorphically
 
 from abc import ABC, abstractmethod
 import tkinter as tk
 from tkinter import ttk
 
+from ui.theme import AppTheme
+
 
 class BasePanel(ttk.Frame, ABC):
-    """abstract base class shared by all tab panels in the gui."""
+    """abstract base class shared by all workspace panels in the gui."""
 
     # constructor
     def __init__(self, parent, app_controller):
@@ -15,13 +17,14 @@ class BasePanel(ttk.Frame, ABC):
         # attributes
         self._app = app_controller
         self._event_log = None
+        self._tracked_treeviews = []
 
         self._build_ui()
 
     # getters
     @abstractmethod
     def get_tab_title(self):
-        """return the label displayed on the notebook tab."""
+        """return the label displayed for this workspace view."""
 
     def get_event_log(self):
         return self._event_log
@@ -39,23 +42,46 @@ class BasePanel(ttk.Frame, ABC):
     def reset_view(self):
         """reset filters and displayed results without unloading the dataset."""
 
+    def apply_theme(self, palette=None):
+        """update dynamic widget tags and non-ttk surfaces when the theme changes."""
+        active_palette = palette or AppTheme.get_palette()
+        for tree in self._tracked_treeviews:
+            try:
+                if tree.winfo_exists():
+                    self.configure_treeview_zebra(tree, active_palette)
+            except tk.TclError:
+                pass
+
     # shared ui helpers
     @staticmethod
     def create_kpi_card(parent, title_text, value_var):
-        """build a small white metric card with a title label and dynamic value."""
-        card_frame = ttk.Frame(parent, style="Card.TFrame", padding=(12, 8))
+        """build a soft white/surface metric card with a title label and dynamic value."""
+        card_frame = ttk.Frame(parent, style="KpiCard.TFrame", padding=(14, 10))
         card_frame.configure(borderwidth=1, relief="solid")
 
         title_label = ttk.Label(card_frame, text=title_text, style="CardTitle.TLabel")
         title_label.pack(anchor="w")
 
         value_label = ttk.Label(card_frame, textvariable=value_var, style="KpiValue.TLabel")
-        value_label.pack(anchor="w", pady=(2, 0))
+        value_label.pack(anchor="w", pady=(3, 0))
         return card_frame
 
     @staticmethod
-    def create_scrollable_treeview(parent, columns, headings, column_widths=None):
-        """create a ttk.Treeview paired with vertical and horizontal scrollbars."""
+    def configure_treeview_zebra(tree, palette=None):
+        """apply subtle alternating row shading matching the active theme."""
+        active_palette = palette or AppTheme.get_palette()
+        tree.tag_configure("evenrow", background=active_palette["BG_CARD"])
+        tree.tag_configure("oddrow", background=active_palette["ZEBRA_ROW"])
+
+    def register_treeview(self, tree):
+        """track a treeview so theme switches automatically refresh its zebra tags."""
+        self.configure_treeview_zebra(tree)
+        if tree not in self._tracked_treeviews:
+            self._tracked_treeviews.append(tree)
+        return tree
+
+    def create_scrollable_treeview(self, parent, columns, headings, column_widths=None):
+        """create a ttk.Treeview paired with vertical/horizontal scrollbars and zebra tags."""
         container = ttk.Frame(parent)
         container.rowconfigure(0, weight=1)
         container.columnconfigure(0, weight=1)
@@ -71,6 +97,8 @@ class BasePanel(ttk.Frame, ABC):
             width = column_widths[index] if column_widths and index < len(column_widths) else 130
             tree.heading(col_key, text=heading_text)
             tree.column(col_key, width=width, minwidth=60, anchor="w")
+
+        self.register_treeview(tree)
 
         v_scroll = ttk.Scrollbar(container, orient="vertical", command=tree.yview)
         h_scroll = ttk.Scrollbar(container, orient="horizontal", command=tree.xview)
@@ -105,7 +133,8 @@ class BasePanel(ttk.Frame, ABC):
                     values.append(formatters[col_key](raw_val))
                 else:
                     values.append("" if raw_val is None else str(raw_val))
-            tree.insert("", tk.END, values=values)
+            row_tag = "evenrow" if row_idx % 2 == 0 else "oddrow"
+            tree.insert("", tk.END, values=values, tags=(row_tag,))
 
         return len(display_df), total_rows
 
@@ -147,6 +176,7 @@ class BasePanel(ttk.Frame, ABC):
                     values.append(formatters[col_key](raw_val))
                 else:
                     values.append("" if raw_val is None else str(raw_val))
-            tree.insert("", tk.END, values=values)
+            row_tag = "evenrow" if row_idx % 2 == 0 else "oddrow"
+            tree.insert("", tk.END, values=values, tags=(row_tag,))
 
         return clamped_page, total_pages, start_idx + 1, end_idx, total_rows

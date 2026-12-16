@@ -6,6 +6,7 @@ from tkinter import ttk
 
 from core.case_explorer import CaseExplorerService
 from ui.base_panel import BasePanel
+from ui.theme import AppTheme
 
 
 class CaseExplorerPanel(BasePanel):
@@ -34,7 +35,7 @@ class CaseExplorerPanel(BasePanel):
 
     # getters
     def get_tab_title(self):
-        return "3. Case Explorer"
+        return "Cases"
 
     # methods
     def _build_ui(self):
@@ -42,14 +43,14 @@ class CaseExplorerPanel(BasePanel):
         self.rowconfigure(0, weight=1)
 
         paned = ttk.Panedwindow(self, orient="horizontal")
-        paned.grid(row=0, column=0, sticky="nsew", padx=12, pady=10)
+        paned.grid(row=0, column=0, sticky="nsew", padx=14, pady=12)
 
         # left pane: paginated searchable case list
         left_frame = ttk.Labelframe(
             paned,
             text="Cases",
             style="Card.TLabelframe",
-            padding=8,
+            padding=10,
         )
         left_frame.rowconfigure(2, weight=1)
         left_frame.columnconfigure(0, weight=1)
@@ -122,9 +123,9 @@ class CaseExplorerPanel(BasePanel):
         right_frame.rowconfigure(1, weight=3)
         right_frame.rowconfigure(2, weight=1)
 
-        header_card = ttk.Frame(right_frame, style="Card.TFrame", padding=(12, 8))
+        header_card = ttk.Frame(right_frame, style="KpiCard.TFrame", padding=(14, 10))
         header_card.configure(borderwidth=1, relief="solid")
-        header_card.grid(row=0, column=0, sticky="ew", pady=(0, 8))
+        header_card.grid(row=0, column=0, sticky="ew", pady=(0, 10))
         ttk.Label(
             header_card,
             textvariable=self._case_header_var,
@@ -150,13 +151,14 @@ class CaseExplorerPanel(BasePanel):
             column_widths=(55, 220, 260, 110, 140),
         )
         trace_container.grid(row=0, column=0, sticky="nsew")
-        self._trace_tree.tag_configure("evidence", background="#FEF3C7")
+        palette = AppTheme.get_palette()
+        self._trace_tree.tag_configure("evidence", background=palette["EVIDENCE_BG"])
 
         evidence_card = ttk.Labelframe(
             right_frame,
             text="Analysis Evidence for Selected Case",
             style="Card.TLabelframe",
-            padding=8,
+            padding=10,
         )
         evidence_card.grid(row=2, column=0, sticky="nsew")
         evidence_card.rowconfigure(1, weight=1)
@@ -173,8 +175,8 @@ class CaseExplorerPanel(BasePanel):
             height=5,
             wrap="word",
             font=("Menlo", 9),
-            bg="#F8FAFC",
-            fg="#0F172A",
+            bg=palette["BG_SUBTLE"],
+            fg=palette["TEXT_PRIMARY"],
             relief="flat",
         )
         self._evidence_text.grid(row=1, column=0, sticky="nsew")
@@ -182,6 +184,15 @@ class CaseExplorerPanel(BasePanel):
 
         paned.add(left_frame, weight=1)
         paned.add(right_frame, weight=3)
+
+    def apply_theme(self, palette=None):
+        super().apply_theme(palette)
+        active_palette = palette or AppTheme.get_palette()
+        self._trace_tree.tag_configure("evidence", background=active_palette["EVIDENCE_BG"])
+        self._evidence_text.configure(
+            bg=active_palette["BG_SUBTLE"],
+            fg=active_palette["TEXT_PRIMARY"],
+        )
 
     def on_log_loaded(self, event_log):
         self._event_log = event_log
@@ -310,9 +321,9 @@ class CaseExplorerPanel(BasePanel):
         lifecycles = trace_df["lifecycle"].tolist()
         resources = trace_df["resource"].tolist()
 
-        for step, ts, act, lc, res in zip(steps, timestamps, activities, lifecycles, resources):
+        for row_idx, (step, ts, act, lc, res) in enumerate(zip(steps, timestamps, activities, lifecycles, resources)):
             is_evidence = (int(step) in highlight_steps) or (str(ts) in highlight_timestamps)
-            tags = ("evidence",) if is_evidence else ()
+            tags = ("evidence",) if is_evidence else ("evenrow" if row_idx % 2 == 0 else "oddrow",)
             self._trace_tree.insert("", tk.END, values=(step, ts, act, lc, res), tags=tags)
 
         if self._active_analysis is None:
