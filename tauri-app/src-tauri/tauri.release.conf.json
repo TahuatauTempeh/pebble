@@ -1,7 +1,7 @@
 {
   "bundle": {
-    "externalBin": [
-      "binaries/pebble-backend"
-    ]
+    "resources": {
+      "binaries/pebble-backend/": "pebble-backend/"
+    }
   }
 }

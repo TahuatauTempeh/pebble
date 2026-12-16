@@ -68,10 +68,12 @@ jobs:
       - name: Build Python backend sidecar (Unix)
         if: runner.os != 'Windows'
         run: |
-          pyinstaller --noconfirm --onefile \
+          pyinstaller --noconfirm --onedir \
             --name "pebble-backend" \
             --paths . \
             --collect-all pm4py \
+            --hidden-import matplotlib.backends.backend_agg \
+            --hidden-import matplotlib.backends.backend_svg \
             --exclude-module tkinter \
             --exclude-module _tkinter \
             --exclude-module PyQt5 \
@@ -83,18 +85,21 @@ jobs:
             --exclude-module notebook \
             --exclude-module pytest \
             backend/server.py
+          rm -rf tauri-app/src-tauri/binaries/pebble-backend
           mkdir -p tauri-app/src-tauri/binaries
-          cp dist/pebble-backend "tauri-app/src-tauri/binaries/pebble-backend-${{ matrix.target_triple }}"
-          chmod +x "tauri-app/src-tauri/binaries/pebble-backend-${{ matrix.target_triple }}"
+          cp -R dist/pebble-backend tauri-app/src-tauri/binaries/pebble-backend
+          chmod +x tauri-app/src-tauri/binaries/pebble-backend/pebble-backend
 
       - name: Build Python backend sidecar (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --onefile --noconsole `
+          pyinstaller --noconfirm --onedir --noconsole `
             --name "pebble-backend" `
             --paths . `
             --collect-all pm4py `
+            --hidden-import matplotlib.backends.backend_agg `
+            --hidden-import matplotlib.backends.backend_svg `
             --exclude-module tkinter `
             --exclude-module _tkinter `
             --exclude-module PyQt5 `
@@ -106,8 +111,11 @@ jobs:
             --exclude-module notebook `
             --exclude-module pytest `
             backend/server.py
+          if (Test-Path tauri-app/src-tauri/binaries/pebble-backend) {
+            Remove-Item -Recurse -Force tauri-app/src-tauri/binaries/pebble-backend
+          }
           New-Item -ItemType Directory -Force -Path tauri-app/src-tauri/binaries | Out-Null
-          Copy-Item dist/pebble-backend.exe "tauri-app/src-tauri/binaries/pebble-backend-${{ matrix.target_triple }}.exe"
+          Copy-Item -Recurse -Force dist/pebble-backend tauri-app/src-tauri/binaries/pebble-backend
 
       - name: Install Tauri npm packages
         working-directory: tauri-app
@@ -117,6 +125,7 @@ jobs:
         if: runner.os == 'macOS'
         run: |
           (cd tauri-app && npx tauri build --config src-tauri/tauri.release.conf.json --bundles app)
+          chmod +x tauri-app/src-tauri/target/release/bundle/macos/Pebble.app/Contents/Resources/pebble-backend/pebble-backend
           mkdir -p release_artifacts
           ditto -c -k --sequesterRsrc --keepParent tauri-app/src-tauri/target/release/bundle/macos/Pebble.app release_artifacts/Pebble-macOS-arm64.zip
 
@@ -130,7 +139,7 @@ jobs:
           Pop-Location
           New-Item -ItemType Directory -Force -Path release_staging/Pebble, release_artifacts | Out-Null
           Copy-Item tauri-app/src-tauri/target/release/pebble.exe release_staging/Pebble/pebble.exe
-          Copy-Item "tauri-app/src-tauri/binaries/pebble-backend-${{ matrix.target_triple }}.exe" release_staging/Pebble/pebble-backend.exe
+          Copy-Item -Recurse -Force dist/pebble-backend release_staging/Pebble/pebble-backend
           Compress-Archive -Path release_staging/Pebble -DestinationPath release_artifacts/Pebble-Windows-x64.zip -Force
 
       - name: Build and package Linux portable AppImage

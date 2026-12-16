@@ -11,6 +11,8 @@ import textwrap
 
 import matplotlib
 matplotlib.use("Agg")
+import matplotlib.backends.backend_agg  # noqa: F401
+import matplotlib.backends.backend_svg  # noqa: F401
 import matplotlib.patches as patches
 from matplotlib.path import Path
 import matplotlib.pyplot as plt

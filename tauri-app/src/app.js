@@ -1248,6 +1248,9 @@
 
   async function initApp() {
     bindAllUi();
+    $("btn-import").disabled = true;
+    startBusy("Starting Pebble engine...");
+    $("btn-cancel").disabled = true;
     try {
       const cfg = await window.__TAURI__.core.invoke("get_backend_config");
       state.baseUrl = `http://127.0.0.1:${cfg.port}`;
@@ -1262,7 +1265,10 @@
 
       setStatus("Ready. Import an XES or XES.GZ event log to start.");
     } catch (err) {
-      setStatus(`Backend connection error: ${err.message}`);
+      setStatus(`Backend connection error: ${err.message || err}`);
+    } finally {
+      stopBusy();
+      $("btn-import").disabled = false;
     }
   }
 

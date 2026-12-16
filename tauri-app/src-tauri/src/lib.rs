@@ -1,8 +1,8 @@
 use serde::Serialize;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex};
 use tauri::{Manager, RunEvent};
 
 #[derive(Clone, Serialize)]
@@ -11,14 +11,39 @@ pub struct BackendConfig {
     pub token: String,
 }
 
+enum BackendStatus {
+    Starting,
+    Ready(BackendConfig),
+    Failed(String),
+}
+
 struct BackendState {
-    config: BackendConfig,
-    child: Mutex<Option<Child>>,
+    status: Arc<(Mutex<BackendStatus>, Condvar)>,
+    child: Arc<Mutex<Option<Child>>>,
 }
 
 #[tauri::command]
-fn get_backend_config(state: tauri::State<'_, BackendState>) -> BackendConfig {
-    state.config.clone()
+async fn get_backend_config(state: tauri::State<'_, BackendState>) -> Result<BackendConfig, String> {
+    let status_pair = Arc::clone(&state.status);
+    tauri::async_runtime::spawn_blocking(move || {
+        let (lock, cvar) = &*status_pair;
+        let mut guard = lock
+            .lock()
+            .map_err(|_| "Backend state lock poisoned".to_string())?;
+        loop {
+            match &*guard {
+                BackendStatus::Starting => {
+                    guard = cvar
+                        .wait(guard)
+                        .map_err(|_| "Backend state lock poisoned".to_string())?;
+                }
+                BackendStatus::Ready(cfg) => return Ok(cfg.clone()),
+                BackendStatus::Failed(err) => return Err(err.clone()),
+            }
+        }
+    })
+    .await
+    .map_err(|err| format!("Failed awaiting backend readiness: {err}"))?
 }
 
 fn find_project_root() -> Result<PathBuf, String> {
@@ -80,24 +105,48 @@ fn find_python_executable() -> String {
     "python3".to_string()
 }
 
-fn find_bundled_sidecar() -> Option<PathBuf> {
-    let exe_path = std::env::current_exe().ok()?;
-    let exe_dir = exe_path.parent()?;
+fn find_bundled_sidecar(resource_dir: Option<&Path>) -> Option<PathBuf> {
     let sidecar_name = if cfg!(windows) {
         "pebble-backend.exe"
     } else {
         "pebble-backend"
     };
-    let candidate = exe_dir.join(sidecar_name);
-    if candidate.is_file() {
-        Some(candidate)
-    } else {
-        None
+
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    {
+        let onedir_candidate = exe_dir.join("pebble-backend").join(sidecar_name);
+        if onedir_candidate.is_file() {
+            return Some(onedir_candidate);
+        }
     }
+
+    if let Some(res_dir) = resource_dir {
+        let res_candidate = res_dir.join("pebble-backend").join(sidecar_name);
+        if res_candidate.is_file() {
+            return Some(res_candidate);
+        }
+    }
+
+    if let Some(exe_dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    {
+        let legacy_candidate = exe_dir.join(sidecar_name);
+        if legacy_candidate.is_file() {
+            return Some(legacy_candidate);
+        }
+    }
+
+    None
 }
 
-fn spawn_python_backend() -> Result<(BackendConfig, Child), String> {
-    let mut cmd = if let Some(sidecar_bin) = find_bundled_sidecar() {
+fn spawn_python_backend(
+    resource_dir: Option<&Path>,
+    child_slot: &Arc<Mutex<Option<Child>>>,
+) -> Result<BackendConfig, String> {
+    let mut cmd = if let Some(sidecar_bin) = find_bundled_sidecar(resource_dir) {
         let mut c = Command::new(&sidecar_bin);
         if let Some(parent) = sidecar_bin.parent() {
             c.current_dir(parent);
@@ -137,6 +186,11 @@ fn spawn_python_backend() -> Result<(BackendConfig, Child), String> {
         .stdout
         .take()
         .ok_or_else(|| "Backend stdout pipe missing".to_string())?;
+
+    if let Ok(mut guard) = child_slot.lock() {
+        *guard = Some(child);
+    }
+
     let mut reader = BufReader::new(stdout);
     let mut line = String::new();
     let bytes = reader
@@ -155,19 +209,41 @@ fn spawn_python_backend() -> Result<(BackendConfig, Child), String> {
         .map_err(|err| format!("Invalid backend port '{}': {err}", parts[1]))?;
     let token = parts[2].to_string();
 
-    Ok((BackendConfig { port, token }, child))
+    Ok(BackendConfig { port, token })
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let (config, child) =
-        spawn_python_backend().expect("Failed to launch Pebble Python process mining backend");
+    let status_pair = Arc::new((Mutex::new(BackendStatus::Starting), Condvar::new()));
+    let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+
+    let status_for_setup = Arc::clone(&status_pair);
+    let child_for_setup = Arc::clone(&child_slot);
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(BackendState {
-            config,
-            child: Mutex::new(Some(child)),
+            status: Arc::clone(&status_pair),
+            child: Arc::clone(&child_slot),
+        })
+        .setup(move |app| {
+            let resource_dir = app.path().resource_dir().ok();
+            let status_clone = Arc::clone(&status_for_setup);
+            let child_clone = Arc::clone(&child_for_setup);
+
+            std::thread::spawn(move || {
+                let result = spawn_python_backend(resource_dir.as_deref(), &child_clone);
+                let (lock, cvar) = &*status_clone;
+                if let Ok(mut guard) = lock.lock() {
+                    *guard = match result {
+                        Ok(cfg) => BackendStatus::Ready(cfg),
+                        Err(err) => BackendStatus::Failed(err),
+                    };
+                    cvar.notify_all();
+                }
+            });
+
+            Ok(())
         })
         .invoke_handler(tauri::generate_handler![get_backend_config])
         .build(tauri::generate_context!())
