@@ -816,6 +816,7 @@
         const ver = data.app_version || "0.1.1";
         $("about-content").textContent =
           `Pebble v${ver} — Tauri v2 + Python/PM4Py Workbench\n` +
+          `Developer: TahuatauTempeh (github.com/TahuatauTempeh/pebble)\n` +
           `Python: ${e.python_version} | PM4Py: ${e.pm4py_version} | Pandas: ${e.pandas_version}\n` +
           `Platform: ${e.platform}`;
       } catch (_) {}
