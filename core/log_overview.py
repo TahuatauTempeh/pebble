@@ -79,6 +79,74 @@ class LogOverviewCalculator:
         )
         return grouped.reset_index(drop=True)
 
+    def build_resource_frequency_table(self, event_log):
+        """return a dataframe counting events and unique cases per resource."""
+        columns = [
+            "resource",
+            "event_count",
+            "case_count",
+            "event_share_pct",
+            "case_coverage_pct",
+        ]
+        if not event_log.has_resource():
+            return pd.DataFrame(columns=columns)
+
+        dist_df, _total_unique = self.build_attribute_value_distribution(
+            event_log=event_log,
+            column_name=event_log.get_resource_column(),
+        )
+        if dist_df.empty:
+            return pd.DataFrame(columns=columns)
+        return dist_df.rename(columns={"value": "resource"})[columns]
+
+    def build_attribute_value_distribution(self, event_log, column_name, max_values=5000):
+        """return (dist_df, total_unique_count) for any attribute column in event_log."""
+        columns = [
+            "value",
+            "event_count",
+            "case_count",
+            "event_share_pct",
+            "case_coverage_pct",
+        ]
+        dataframe = event_log.get_dataframe()
+        if dataframe.empty or not column_name or column_name not in dataframe.columns:
+            return pd.DataFrame(columns=columns), 0
+
+        case_column = event_log.get_case_column()
+        total_events = event_log.get_total_events()
+        total_cases = event_log.get_total_cases()
+
+        raw_series = dataframe[column_name]
+        missing_mask = raw_series.isna()
+        text_values = raw_series.astype(str)
+        empty_mask = missing_mask | (text_values.str.strip() == "")
+        normalized_values = text_values.where(~empty_mask, "(missing)")
+
+        temp_df = pd.DataFrame({
+            "value": normalized_values,
+            "case_id": dataframe[case_column],
+        })
+        grouped = temp_df.groupby("value", sort=False).agg(
+            event_count=("value", "size"),
+            case_count=("case_id", "nunique"),
+        )
+        grouped = grouped.reset_index()
+        grouped["event_share_pct"] = (
+            (grouped["event_count"] / total_events) * 100.0 if total_events > 0 else 0.0
+        )
+        grouped["case_coverage_pct"] = (
+            (grouped["case_count"] / total_cases) * 100.0 if total_cases > 0 else 0.0
+        )
+        grouped = grouped.sort_values(
+            by=["event_count", "value"],
+            ascending=[False, True],
+        ).reset_index(drop=True)
+
+        total_unique = int(len(grouped))
+        if max_values is not None and max_values > 0 and total_unique > max_values:
+            grouped = grouped.iloc[:max_values].reset_index(drop=True)
+        return grouped[columns], total_unique
+
     def build_attribute_info_table(self, event_log):
         """describe every available column, its dtype, non-null count, and unique count."""
         dataframe = event_log.get_dataframe()

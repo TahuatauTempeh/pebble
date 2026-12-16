@@ -1,7 +1,9 @@
 # abstract exporter hierarchy for saving analysis results, metrics, and sublogs (.csv, .xes, .xes.gz)
 
 from abc import ABC, abstractmethod
+from datetime import datetime, timezone
 import gzip
+import json
 import os
 import shutil
 import tempfile
@@ -138,4 +140,104 @@ class XesSublogExporter(BaseExporter):
             target_path,
             case_id_key=case_col,
         )
+        return target_path
+
+
+class PnmlModelExporter(BaseExporter):
+    """exports a DiscoveryResult Petri net and markings to standard .pnml format."""
+
+    # methods
+    def export(self, data, output_path):
+        if data is None:
+            raise ValueError("No discovered Petri net available to export.")
+
+        import pm4py
+
+        target_path = self._prepare_output_path(output_path)
+        if not target_path.lower().endswith(".pnml"):
+            target_path = target_path + ".pnml"
+
+        pm4py.write_pnml(
+            data.get_petri_net(),
+            data.get_initial_marking(),
+            data.get_final_marking(),
+            target_path,
+        )
+        return target_path
+
+
+class RunSummaryJsonExporter(BaseExporter):
+    """exports a reproducible JSON run summary for a DiscoveryResult (and optional filter stack)."""
+
+    SCHEMA_NAME = "pebble.run_summary"
+    SCHEMA_VERSION = 1
+
+    # methods
+    def export(self, data, output_path):
+        if data is None:
+            raise ValueError("No discovery result available to export.")
+
+        if isinstance(data, dict):
+            discovery_result = data.get("discovery_result")
+            filter_stack = data.get("filter_stack")
+            env_info = data.get("environment")
+        else:
+            discovery_result = data
+            filter_stack = None
+            env_info = None
+
+        if discovery_result is None:
+            raise ValueError("No discovery result available to export.")
+
+        target_path = self._prepare_output_path(output_path)
+        if not target_path.lower().endswith(".json"):
+            target_path = target_path + ".json"
+
+        soundness = discovery_result.get_soundness_result()
+        metrics = discovery_result.get_quality_metrics()
+
+        payload = {
+            "schema": self.SCHEMA_NAME,
+            "version": self.SCHEMA_VERSION,
+            "exported_at_utc": datetime.now(timezone.utc).isoformat(),
+            "dataset": {
+                "label": discovery_result.get_dataset_label(),
+                "evaluated_cases": discovery_result.get_evaluated_cases(),
+                "evaluated_events": discovery_result.get_evaluated_events(),
+            },
+            "discovery": {
+                "algorithm": discovery_result.get_algorithm_name(),
+                "parameters": discovery_result.get_parameters(),
+                "discovery_seconds": round(discovery_result.get_discovery_seconds(), 4),
+                "pm4py_version": discovery_result.get_pm4py_version(),
+                "structure": {
+                    "places": discovery_result.get_place_count(),
+                    "transitions": discovery_result.get_transition_count(),
+                    "visible_transitions": discovery_result.get_visible_transition_count(),
+                    "silent_transitions": discovery_result.get_silent_transition_count(),
+                    "arcs": discovery_result.get_arc_count(),
+                },
+            },
+            "evaluation": {
+                "soundness": {
+                    "status": soundness.get_status_label() if soundness else "Not evaluated",
+                    "is_sound": soundness.get_is_sound() if soundness else None,
+                    "diagnostics": soundness.get_diagnostics() if soundness else [],
+                    "error": soundness.get_error_message() if soundness else None,
+                },
+                "metrics": {
+                    "fitness": metrics.get_fitness() if metrics else None,
+                    "precision": metrics.get_precision() if metrics else None,
+                    "generalization": metrics.get_generalization() if metrics else None,
+                    "simplicity": metrics.get_simplicity() if metrics else None,
+                    "fitness_details": metrics.get_fitness_details() if metrics else {},
+                    "errors": metrics.get_errors() if metrics else {},
+                },
+            },
+            "filter_stack": filter_stack.to_json_dict() if filter_stack is not None else None,
+            "environment": env_info,
+        }
+
+        with open(target_path, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2)
         return target_path

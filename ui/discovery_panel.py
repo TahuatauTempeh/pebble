@@ -20,7 +20,12 @@ from core.discovery.heuristics_miner import HeuristicsProcessMiner
 from core.discovery.inductive_miner import InductiveProcessMiner
 from core.discovery.model_evaluator import PetriNetEvaluator
 from core.discovery.petri_net_renderer import PetriNetRendererFactory
-from core.exporter import DiscoveryMetricsCsvExporter
+from core.exporter import (
+    DiscoveryMetricsCsvExporter,
+    PnmlModelExporter,
+    RunSummaryJsonExporter,
+)
+from core.log_overview import LogOverviewCalculator
 from ui.base_panel import BasePanel
 from ui.theme import AppTheme
 
@@ -33,6 +38,9 @@ class DiscoveryPanel(BasePanel):
         # attributes
         self._evaluator = PetriNetEvaluator()
         self._metrics_exporter = DiscoveryMetricsCsvExporter()
+        self._pnml_exporter = PnmlModelExporter()
+        self._json_exporter = RunSummaryJsonExporter()
+        self._overview_calculator = LogOverviewCalculator()
 
         self._current_discovery = None
         self._evaluated_log = None
@@ -183,24 +191,35 @@ class DiscoveryPanel(BasePanel):
             command=self._run_compare_all_miners,
         )
         self._compare_btn.pack(side="left", padx=(0, 14))
-        ttk.Button(
-            btn_bar,
-            text="Export PNG",
-            style="Secondary.TButton",
+        self._export_menu = tk.Menu(self, tearoff=0)
+        self._export_menu.add_command(
+            label="Export PNG...",
             command=lambda: self._export_diagram("png"),
-        ).pack(side="left", padx=(0, 6))
-        ttk.Button(
-            btn_bar,
-            text="Export SVG",
-            style="Secondary.TButton",
+        )
+        self._export_menu.add_command(
+            label="Export SVG...",
             command=lambda: self._export_diagram("svg"),
-        ).pack(side="left", padx=(0, 6))
-        ttk.Button(
-            btn_bar,
-            text="Export Metrics CSV",
-            style="Secondary.TButton",
+        )
+        self._export_menu.add_command(
+            label="Export PNML...",
+            command=self._export_pnml,
+        )
+        self._export_menu.add_separator()
+        self._export_menu.add_command(
+            label="Export Metrics CSV...",
             command=self._export_metrics_csv,
-        ).pack(side="left", padx=(0, 12))
+        )
+        self._export_menu.add_command(
+            label="Export Run Summary JSON...",
+            command=self._export_run_summary_json,
+        )
+        self._export_btn = ttk.Button(
+            btn_bar,
+            text="Export ▾",
+            style="Secondary.TButton",
+            command=self._open_export_menu,
+        )
+        self._export_btn.pack(side="left", padx=(0, 12))
         self._fast_eval_check = ttk.Checkbutton(
             btn_bar,
             text="Fast Eval (cooler)",
@@ -944,6 +963,70 @@ class DiscoveryPanel(BasePanel):
         try:
             renderer.render_to_file(self._current_discovery, output_path, dpi=180)
             messagebox.showinfo("Export Complete", f"Saved Petri net {ext_upper} to:\n{output_path}")
+        except Exception as error:
+            messagebox.showerror("Export Failed", str(error))
+
+    def _open_export_menu(self):
+        x_pos = self._export_btn.winfo_rootx()
+        y_pos = self._export_btn.winfo_rooty() + self._export_btn.winfo_height()
+        try:
+            self._export_menu.tk_popup(x_pos, y_pos)
+        finally:
+            self._export_menu.grab_release()
+
+    def _export_pnml(self):
+        if self._current_discovery is None:
+            messagebox.showinfo("No Model", "Run process discovery before exporting PNML.")
+            return
+
+        default_name = (
+            f"{self._current_discovery.get_algorithm_name().lower().replace(' ', '_')}_petri_net.pnml"
+        )
+        output_path = filedialog.asksaveasfilename(
+            title="Export Petri Net as PNML",
+            defaultextension=".pnml",
+            filetypes=[("PNML files", "*.pnml")],
+            initialfile=default_name,
+        )
+        if not output_path:
+            return
+
+        try:
+            saved_path = self._pnml_exporter.export(self._current_discovery, output_path)
+            messagebox.showinfo("Export Complete", f"Saved Petri net PNML to:\n{saved_path}")
+        except Exception as error:
+            messagebox.showerror("Export Failed", str(error))
+
+    def _export_run_summary_json(self):
+        if self._current_discovery is None:
+            messagebox.showinfo("No Model", "Run process discovery before exporting a run summary.")
+            return
+
+        default_name = (
+            f"{self._current_discovery.get_algorithm_name().lower().replace(' ', '_')}_run_summary.json"
+        )
+        output_path = filedialog.asksaveasfilename(
+            title="Export Run Summary JSON",
+            defaultextension=".json",
+            filetypes=[("JSON files", "*.json")],
+            initialfile=default_name,
+        )
+        if not output_path:
+            return
+
+        filter_stack = (
+            self._app.get_filter_stack()
+            if hasattr(self._app, "get_filter_stack")
+            else None
+        )
+        payload = {
+            "discovery_result": self._current_discovery,
+            "filter_stack": filter_stack,
+            "environment": self._overview_calculator.get_environment_info(),
+        }
+        try:
+            saved_path = self._json_exporter.export(payload, output_path)
+            messagebox.showinfo("Export Complete", f"Saved Run Summary JSON to:\n{saved_path}")
         except Exception as error:
             messagebox.showerror("Export Failed", str(error))
 

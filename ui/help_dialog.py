@@ -18,11 +18,12 @@ class HelpDialog(tk.Toplevel):
             [
                 ("Overview", "Pebble is a general-purpose desktop process mining application built on PM4Py. It works with any standard .xes or compressed .xes.gz event log."),
                 ("Quick Workflow", (
-                    "1. Click 'Import XES / .GZ...' in the top bar and pick any event log file.\n"
-                    "2. Explore activity counts, durations, and variants in Overview.\n"
-                    "3. Slice traces or events in Filter & Query, or promote a filter as the Active Log.\n"
-                    "4. Inspect individual ordered traces in Cases.\n"
-                    "5. Discover Petri nets and compare Alpha, Heuristics, and Inductive miners in Discovery."
+                    "1. Click 'Import XES / .GZ...' in the top bar and pick any event log file (or click 'Column Map...' in the sub-header to remap Resource/custom columns).\n"
+                    "2. Explore KPIs, Activity/Resource frequencies, Variants, and Attribute Values in Overview.\n"
+                    "3. Explore interactive Frequency & Performance Directly-Follows Graphs in Map.\n"
+                    "4. Slice traces or compose reusable JSON pipelines via Filter & Query and Filter Stack.\n"
+                    "5. Drill down by Variant into individual ordered traces in Cases.\n"
+                    "6. Discover Petri nets, compare miners, and export PNG/SVG/PNML/JSON in Discovery."
                 )),
                 ("Page Hints (?) vs Help", (
                     "• Click the '?' button in the top-right bar anytime to pop up floating arrows pointing directly to controls on the current page.\n"
@@ -38,17 +39,27 @@ class HelpDialog(tk.Toplevel):
                 ("Statistics Views Sidebar", (
                     "Use the left sidebar in Overview to focus on one clean table at a time:\n"
                     "• Global Statistics: Total cases, events, unique activities, variants, cycle times, and shortest/longest case extremes.\n"
-                    "• Activity Frequencies: Event counts, share %, and case coverage %.\n"
+                    "• Activity Frequencies & Resources: Event counts, share %, and case coverage % per activity or mapped resource.\n"
                     "• Case Durations: Searchable, sortable (Original / Longest / Shortest), paginated case table.\n"
                     "• Case Variants: Distinct activity sequences ranked by frequency.\n"
-                    "• Available Attributes: All XES columns, types, and completeness %."
+                    "• Available Attributes & Attribute Values: All XES columns plus distinct value frequency distributions for any column."
                 )),
                 ("Jump Straight to a Case", "Double-click any row in Case Durations (or select it and click 'Inspect Case') to open its step-by-step trace in Cases."),
             ],
         ),
         (
+            "process_map",
+            "2. Process Map (DFG)",
+            "Exploring Directly-Follows Graphs",
+            [
+                ("Frequency & Performance Overlays", "Switch overlays between Absolute Frequency, Case Frequency, and Performance (Mean, Median, Min, Max, Total elapsed time between consecutive activities)."),
+                ("Activities & Paths Sliders", "Drag the Activities % and Paths % sliders to simplify dense spaghetti models without modifying your active dataset or Filter Stack."),
+                ("Navigation & Export", "Scroll/pinch to zoom toward the cursor, click-drag to pan, switch Left-to-Right / Top-to-Bottom layouts, and export PNG or SVG diagrams."),
+            ],
+        ),
+        (
             "filtering",
-            "2. Filter & Query Rules",
+            "3. Filter & Stack Pipeline",
             "Filtering Cases, Events & Attributes",
             [
                 ("Context-Aware Rule Builder", "Selecting a Rule Type in the left sidebar automatically shows only the parameters needed for that rule."),
@@ -63,33 +74,33 @@ class HelpDialog(tk.Toplevel):
                     "• Attribute Filter: Filter any column by inclusive numeric range, equals, or contains.\n"
                     "• Top-K Frequent Variants: Retain cases from the top K variants."
                 )),
-                ("Chaining & Exporting", "Click 'Use as Active Log' to chain additional filters or run Process Discovery strictly on the filtered sublog. Click 'Restore Log' in the top bar to return to the full dataset."),
+                ("Chaining, Filter Stack & JSON", "Click 'Add to Stack' (or 'Use as Active Log') to build an ordered pipeline. Open 'Filter Stack (K)...' in the sub-header bar to reorder steps, remove rules, or Save/Load recipes as .json. Click 'Restore' in the top bar anytime to return to the full dataset."),
             ],
         ),
         (
             "cases",
-            "3. Case Explorer",
+            "4. Case Explorer",
             "Inspecting Individual Traces",
             [
-                ("Source Switcher", "Toggle between 'All Cases' in the active log or 'Latest Analysis Cases' from your most recent Filter & Query run."),
+                ("Variant Drilldown & Source Switcher", "Click Complete Log or any Variant on the far left to filter Cases by trace sequence, and toggle between 'All Cases' or 'Latest Analysis Cases'."),
                 ("Trace & Evidence Highlighting", "Steps matching your latest rule (such as endpoints or A -> B evidence pairs) are highlighted automatically in the ordered trace table and summarized in the evidence box below."),
             ],
         ),
         (
             "discovery",
-            "4. Process Discovery",
+            "5. Process Discovery",
             "Discovering & Comparing Miners",
             [
                 ("Single Miner vs Compare All 3", (
                     "• Pick Alpha Miner, Heuristics Miner (dependency threshold), or Inductive Miner (noise threshold) and run Step 1 (Discovery) + Step 2 (Evaluation).\n"
                     "• Or click 'Compare All 3 Miners' to build a side-by-side table of Places, Visible/Silent transitions, Arcs, Soundness, Fitness, Precision, Generalization, and Simplicity."
                 )),
-                ("Navigating Petri Nets", "Scroll/pinch with a trackpad or mouse wheel (or use Zoom In / Out / Fit) and drag anywhere on the canvas to pan. Export models as PNG, SVG, or Metrics CSV."),
+                ("Navigating & Exporting Models", "Scroll/pinch with a trackpad or mouse wheel (or use Zoom In / Out / Fit) and drag anywhere on the canvas to pan. Click 'Export ▾' to save PNG, SVG, standard PNML, Metrics CSV, or a reproducible Run Summary JSON."),
             ],
         ),
         (
             "performance",
-            "5. Fast Eval & Cool Mode",
+            "6. Fast Eval & Cool Mode",
             "Keeping Large Logs Fast & Laptop Cool",
             [
                 ("Fast Eval (cooler)", (

@@ -32,3 +32,10 @@ python3 -m pytest -v
   - Alpha, Heuristics, and Inductive miners
   - Soundness checks and fitness/precision/generalization/simplicity evaluation
   - Petri net rendering, subset slicing, metric timeouts, and background worker jobs
+- **`tests/test_new_features.py`**:
+  - Resource frequency tables and attribute value distribution inspections (including missing values)
+  - Custom column remapping via `EventLogLoader.remap_log`
+  - Composable `FilterStack` manipulation, sequential log application, and JSON save/load round-trips
+  - `ProcessMapBuilder` (frequency & performance overlays, activity/path sliders) and Graphviz/Matplotlib DFG rendering
+  - `PnmlModelExporter` and `RunSummaryJsonExporter` outputs
+  - End-to-end headless CLI smoke run of `scripts/inspect_log.py`

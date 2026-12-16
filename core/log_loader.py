@@ -145,6 +145,57 @@ class EventLogLoader:
         )
         return event_log
 
+    def remap_log(
+        self,
+        event_log,
+        case_column,
+        activity_column,
+        timestamp_column,
+        lifecycle_column=None,
+        resource_column=None,
+        status_callback=None,
+    ):
+        """rebuild an EventLogData using custom column mappings from the loaded dataframe."""
+        if event_log is None:
+            raise ValueError("No event log loaded to remap.")
+
+        source_df = event_log.get_dataframe()
+        for label, col_name in (
+            ("Case ID", case_column),
+            ("Activity", activity_column),
+            ("Timestamp", timestamp_column),
+        ):
+            if not col_name or col_name not in source_df.columns:
+                raise ValueError(f"Selected {label} column '{col_name}' does not exist in the log.")
+
+        cleaned_lifecycle = lifecycle_column if lifecycle_column and lifecycle_column != "(none)" else None
+        cleaned_resource = resource_column if resource_column and resource_column != "(none)" else None
+
+        if cleaned_lifecycle is not None and cleaned_lifecycle not in source_df.columns:
+            raise ValueError(f"Selected Lifecycle column '{cleaned_lifecycle}' does not exist.")
+        if cleaned_resource is not None and cleaned_resource not in source_df.columns:
+            raise ValueError(f"Selected Resource column '{cleaned_resource}' does not exist.")
+
+        copy_df = source_df.copy()
+        if (
+            timestamp_column != event_log.get_timestamp_column()
+            and self._local_timestamp_column in copy_df.columns
+        ):
+            copy_df = copy_df.drop(columns=[self._local_timestamp_column])
+
+        remapped_loader = EventLogLoader(
+            case_column=case_column,
+            activity_column=activity_column,
+            timestamp_column=timestamp_column,
+            lifecycle_column=cleaned_lifecycle or "__none_lifecycle__",
+            resource_column=cleaned_resource or "__none_resource__",
+        )
+        return remapped_loader.prepare_dataframe(
+            raw_dataframe=copy_df,
+            file_path=event_log.get_file_path(),
+            status_callback=status_callback,
+        )
+
     def _read_xes_with_pm4py(self, file_path, is_gzip_file, status_callback):
         """unpack gzip if needed and parse the xes file through pm4py."""
         import pm4py

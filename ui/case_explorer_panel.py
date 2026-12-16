@@ -22,6 +22,10 @@ class CaseExplorerPanel(BasePanel):
         self._filtered_cases_df = None
         self._current_page = 0
         self._total_pages = 1
+        self._selected_variant_name = None
+        self._variant_rows_df = None
+        self._variant_page = 0
+        self._variant_total_pages = 1
 
         self._source_mode_var = tk.StringVar(value="all")
         self._search_var = tk.StringVar(value="")
@@ -30,6 +34,7 @@ class CaseExplorerPanel(BasePanel):
         )
         self._evidence_header_var = tk.StringVar(value="No active analysis evidence.")
         self._list_hint_var = tk.StringVar(value="")
+        self._variant_hint_var = tk.StringVar(value="")
 
         super().__init__(parent, app_controller)
 
@@ -45,7 +50,48 @@ class CaseExplorerPanel(BasePanel):
         paned = ttk.Panedwindow(self, orient="horizontal")
         paned.grid(row=0, column=0, sticky="nsew", padx=14, pady=12)
 
-        # left pane: paginated searchable case list
+        # left pane 1: variant drilldown filter
+        variant_frame = ttk.Labelframe(
+            paned,
+            text="Variants",
+            style="Card.TLabelframe",
+            padding=10,
+        )
+        variant_frame.rowconfigure(0, weight=1)
+        variant_frame.columnconfigure(0, weight=1)
+
+        var_container, self._variant_tree = self.create_scrollable_treeview(
+            variant_frame,
+            columns=("variant_name", "case_count"),
+            headings=("Variant", "Cases"),
+            column_widths=(125, 65),
+        )
+        var_container.grid(row=0, column=0, sticky="nsew")
+        self._variant_tree.bind("<<TreeviewSelect>>", self._on_variant_selected)
+
+        var_pager = ttk.Frame(variant_frame, style="Card.TFrame")
+        var_pager.grid(row=1, column=0, sticky="ew", pady=(6, 0))
+        ttk.Label(
+            var_pager,
+            textvariable=self._variant_hint_var,
+            style="Muted.TLabel",
+        ).pack(side="left")
+        ttk.Button(
+            var_pager,
+            text=">",
+            style="Secondary.TButton",
+            width=3,
+            command=lambda: self._change_variant_page(1),
+        ).pack(side="right")
+        ttk.Button(
+            var_pager,
+            text="<",
+            style="Secondary.TButton",
+            width=3,
+            command=lambda: self._change_variant_page(-1),
+        ).pack(side="right", padx=(0, 4))
+
+        # middle pane: paginated searchable case list
         left_frame = ttk.Labelframe(
             paned,
             text="Cases",
@@ -183,6 +229,7 @@ class CaseExplorerPanel(BasePanel):
         self._evidence_text.grid(row=1, column=0, sticky="nsew")
         self._evidence_text.configure(state="disabled")
 
+        paned.add(variant_frame, weight=1)
         paned.add(left_frame, weight=1)
         paned.add(right_frame, weight=3)
 
@@ -197,6 +244,12 @@ class CaseExplorerPanel(BasePanel):
 
     def get_callout_hints(self):
         return [
+            (
+                self._variant_tree,
+                "Variant Drilldown",
+                "Click Complete Log or any Variant to filter the Cases list by trace sequence.",
+                "right",
+            ),
             (
                 self._mode_bar,
                 "Case Source",
@@ -220,10 +273,13 @@ class CaseExplorerPanel(BasePanel):
     def on_log_loaded(self, event_log):
         self._event_log = event_log
         self._active_analysis = None
+        self._selected_variant_name = None
         self._source_mode_var.set("all")
         self._search_var.set("")
         self._current_page = 0
+        self._variant_page = 0
         self.reset_view()
+        self._refresh_variant_list()
         self._refresh_case_list()
 
     def reset_view(self):
@@ -247,11 +303,73 @@ class CaseExplorerPanel(BasePanel):
 
         if analysis_result is not None:
             self._active_analysis = analysis_result
+            self._selected_variant_name = None
             self._source_mode_var.set("analysis")
             self._search_var.set(str(case_id))
             self._refresh_case_list()
 
         self._show_case_details(str(case_id))
+
+    def _refresh_variant_list(self):
+        if self._event_log is None:
+            self._variant_rows_df = None
+            self._variant_tree.delete(*self._variant_tree.get_children())
+            self._variant_hint_var.set("")
+            return
+
+        import pandas as pd
+
+        variants_df = self._event_log.get_variants_summary_ref()
+        complete_row = pd.DataFrame([
+            {
+                "variant_name": "Complete Log",
+                "case_count": self._event_log.get_total_cases(),
+            }
+        ])
+        if variants_df is not None and not variants_df.empty:
+            self._variant_rows_df = pd.concat(
+                [complete_row, variants_df[["variant_name", "case_count"]]],
+                ignore_index=True,
+            )
+        else:
+            self._variant_rows_df = complete_row
+        self._variant_page = 0
+        self._render_variant_page()
+
+    def _change_variant_page(self, delta):
+        if self._variant_rows_df is None or self._variant_rows_df.empty:
+            return
+        new_page = max(0, min(self._variant_total_pages - 1, self._variant_page + delta))
+        if new_page != self._variant_page:
+            self._variant_page = new_page
+            self._render_variant_page()
+
+    def _render_variant_page(self):
+        page, total_pages, start_row, end_row, total = self.populate_treeview_page(
+            self._variant_tree,
+            self._variant_rows_df,
+            ["variant_name", "case_count"],
+            page_index=self._variant_page,
+            page_size=self._PAGE_SIZE,
+            formatters={"case_count": lambda value: f"{int(value):,}"},
+        )
+        self._variant_page = page
+        self._variant_total_pages = total_pages
+        if total == 0:
+            self._variant_hint_var.set("0 variants")
+        else:
+            self._variant_hint_var.set(f"{page + 1}/{total_pages} ({total:,})")
+
+    def _on_variant_selected(self, _event):
+        selected = self._variant_tree.selection()
+        if not selected:
+            return
+        values = self._variant_tree.item(selected[0], "values")
+        if not values:
+            return
+        chosen = str(values[0])
+        self._selected_variant_name = None if chosen == "Complete Log" else chosen
+        self._refresh_case_list()
 
     def _refresh_case_list(self):
         if self._event_log is None:
@@ -261,6 +379,13 @@ class CaseExplorerPanel(BasePanel):
             source_df = self._active_analysis.get_matched_cases_ref()
         else:
             source_df = self._event_log.get_case_durations_ref()
+
+        if (
+            self._selected_variant_name is not None
+            and not source_df.empty
+            and "variant_name" in source_df.columns
+        ):
+            source_df = source_df[source_df["variant_name"] == self._selected_variant_name]
 
         self._current_page = 0
         self._filtered_cases_df = self._explorer_service.filter_cases_by_query(

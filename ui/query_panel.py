@@ -8,6 +8,7 @@ from tkinter import filedialog, messagebox, ttk
 from core.analyzers.preset_factory import AnalysisPresetFactory
 from core.case_explorer import CaseExplorerService
 from core.exporter import CaseListCsvExporter, SummaryCsvExporter, XesSublogExporter
+from core.filter_stack import FilterStep
 from ui.base_panel import BasePanel
 from ui.theme import AppTheme
 
@@ -48,6 +49,7 @@ class QueryPanel(BasePanel):
         self._preset_by_label = {item["label"]: item for item in self._presets}
 
         self._current_analyzer = None
+        self._current_filter_step = None
         self._current_result = None
         self._suite_results = []
         self._filtered_cases_df = None
@@ -270,6 +272,13 @@ class QueryPanel(BasePanel):
             command=self._activate_current_sublog,
         )
         self._activate_sublog_btn.pack(side="left", padx=(0, 6))
+        self._add_stack_btn = ttk.Button(
+            export_box,
+            text="Add to Stack",
+            style="Secondary.TButton",
+            command=self._add_current_rule_to_stack,
+        )
+        self._add_stack_btn.pack(side="left", padx=(0, 6))
         self._export_sublog_btn = ttk.Button(
             export_box,
             text="Export Sublog (.xes / .gz)",
@@ -721,6 +730,7 @@ class QueryPanel(BasePanel):
 
     def reset_view(self):
         self._current_analyzer = None
+        self._current_filter_step = None
         self._current_result = None
         self._suite_results = []
         self._filtered_cases_df = None
@@ -878,43 +888,53 @@ class QueryPanel(BasePanel):
             state="normal" if (needs_attr and attr_mode == "numeric_range") else "disabled"
         )
 
+    def _build_filter_step_from_inputs(self, custom_title=None):
+        """collect current form inputs into a validated FilterStep and analyzer."""
+        rule_code = self._label_to_rule.get(self._rule_label_var.get(), "all_cases")
+        min_occ = int(self._min_occ_var.get()) if self._min_occ_var.get() else 2
+        threshold_val = self._threshold_days_var.get().strip()
+        params = {
+            "activity_a": self._activity_a_var.get().strip(),
+            "activity_b": self._activity_b_var.get().strip(),
+            "position": self._position_var.get().strip(),
+            "min_occurrences": min_occ,
+            "lifecycle": self._lifecycle_var.get().strip() or "any",
+            "start_date": self._start_date_var.get().strip(),
+            "end_date": self._end_date_var.get().strip(),
+            "date_mode": self._date_mode_var.get().strip(),
+            "timezone_mode": self._tz_mode_var.get().strip() or "original",
+            "occurrence_mode": self._pair_mode_var.get().strip(),
+            "threshold_operator": self._duration_op_var.get().strip(),
+            "threshold_days": threshold_val if threshold_val else None,
+            "match_mode": self._pattern_mode_var.get().strip(),
+            "pattern": self._pattern_var.get().strip(),
+            "case_sensitive": self._case_sensitive_var.get(),
+            "exclude_matches": self._exclude_matches_var.get(),
+            "lifecycle_values": self._lifecycle_var.get().strip(),
+            "attribute_name": self._attr_col_var.get().strip(),
+            "attr_match_mode": self._attr_mode_var.get().strip(),
+            "min_value": self._attr_min_var.get().strip() or None,
+            "max_value": self._attr_max_var.get().strip() or None,
+            "expected_value": self._attr_min_var.get().strip(),
+            "attr_scope": self._attr_scope_var.get().strip(),
+            "top_k": self._top_k_var.get().strip() or 5,
+            "custom_title": custom_title,
+        }
+        analyzer = AnalysisPresetFactory.build_analyzer(rule_type=rule_code, **params)
+        step = FilterStep(
+            rule_type=rule_code,
+            params=params,
+            label=analyzer.get_title(),
+        )
+        return step, analyzer
+
     def _run_single_query(self, custom_title=None):
         if self._event_log is None:
             messagebox.showwarning("No Dataset", "Please open an XES event log first.")
             return
 
-        rule_code = self._label_to_rule.get(self._rule_label_var.get(), "all_cases")
         try:
-            min_occ = int(self._min_occ_var.get()) if self._min_occ_var.get() else 2
-            threshold_val = self._threshold_days_var.get().strip()
-            analyzer = AnalysisPresetFactory.build_analyzer(
-                rule_type=rule_code,
-                activity_a=self._activity_a_var.get().strip(),
-                activity_b=self._activity_b_var.get().strip(),
-                position=self._position_var.get().strip(),
-                min_occurrences=min_occ,
-                lifecycle=self._lifecycle_var.get().strip() or "any",
-                start_date=self._start_date_var.get().strip(),
-                end_date=self._end_date_var.get().strip(),
-                date_mode=self._date_mode_var.get().strip(),
-                timezone_mode=self._tz_mode_var.get().strip() or "original",
-                occurrence_mode=self._pair_mode_var.get().strip(),
-                threshold_operator=self._duration_op_var.get().strip(),
-                threshold_days=threshold_val if threshold_val else None,
-                match_mode=self._pattern_mode_var.get().strip(),
-                pattern=self._pattern_var.get().strip(),
-                case_sensitive=self._case_sensitive_var.get(),
-                exclude_matches=self._exclude_matches_var.get(),
-                lifecycle_values=self._lifecycle_var.get().strip(),
-                attribute_name=self._attr_col_var.get().strip(),
-                attr_match_mode=self._attr_mode_var.get().strip(),
-                min_value=self._attr_min_var.get().strip() or None,
-                max_value=self._attr_max_var.get().strip() or None,
-                expected_value=self._attr_min_var.get().strip(),
-                attr_scope=self._attr_scope_var.get().strip(),
-                top_k=self._top_k_var.get().strip() or 5,
-                custom_title=custom_title,
-            )
+            step, analyzer = self._build_filter_step_from_inputs(custom_title=custom_title)
         except Exception as error:
             messagebox.showerror("Invalid Query", str(error))
             return
@@ -923,10 +943,11 @@ class QueryPanel(BasePanel):
 
         def task(report):
             report(f"Running analysis: {analyzer.get_title()}...")
-            return analyzer, analyzer.run(event_log)
+            return step, analyzer, analyzer.run(event_log)
 
         def on_done(payload):
-            used_analyzer, result = payload
+            used_step, used_analyzer, result = payload
+            self._current_filter_step = used_step
             self._current_analyzer = used_analyzer
             self._display_single_result(result)
 
@@ -934,6 +955,17 @@ class QueryPanel(BasePanel):
             task_function=task,
             on_success=on_done,
         )
+
+    def _add_current_rule_to_stack(self):
+        if self._event_log is None:
+            messagebox.showwarning("No Dataset", "Please open an XES event log first.")
+            return
+        try:
+            step, _analyzer = self._build_filter_step_from_inputs()
+        except Exception as error:
+            messagebox.showerror("Invalid Rule", str(error))
+            return
+        self._app.add_filter_step_and_apply(step)
 
     def _load_and_run_preset(self):
         if self._event_log is None:
@@ -1105,7 +1137,7 @@ class QueryPanel(BasePanel):
         except Exception as error:
             messagebox.showinfo("Sublog Unavailable", str(error))
             return
-        self._app.activate_sublog(sublog)
+        self._app.activate_sublog(sublog, filter_step=self._current_filter_step)
 
     def _export_sublog_xes(self):
         try:

@@ -8,12 +8,16 @@ from tkinter import filedialog, messagebox, ttk
 
 from PIL import Image, ImageTk
 
+from core.filter_stack import FilterStack
 from core.log_loader import EventLogLoader
 from core.log_overview import LogOverviewCalculator
 from ui.case_explorer_panel import CaseExplorerPanel
+from ui.column_mapping_dialog import ColumnMappingDialog
 from ui.discovery_panel import DiscoveryPanel
+from ui.filter_stack_dialog import FilterStackDialog
 from ui.help_dialog import HelpDialog
 from ui.overview_panel import OverviewPanel
+from ui.process_map_panel import ProcessMapPanel
 from ui.query_panel import QueryPanel
 from ui.segmented_nav import SegmentedPillNav
 from ui.theme import AppTheme
@@ -24,7 +28,7 @@ from ui.worker import BackgroundTaskRunner, ProcessTaskRunner
 class ProcessMiningApp:
     """main controller class for the Pebble process mining desktop application."""
 
-    _NAV_LABELS = ("Overview", "Filter & Query", "Cases", "Discovery")
+    _NAV_LABELS = ("Overview", "Map", "Filter & Query", "Cases", "Discovery")
 
     # constructor
     def __init__(self, root):
@@ -43,6 +47,7 @@ class ProcessMiningApp:
 
         self._original_log = None
         self._active_log = None
+        self._filter_stack = FilterStack()
         self._panels = []
         self._segmented_nav = None
         self._active_panel_index = 0
@@ -55,6 +60,7 @@ class ProcessMiningApp:
         self._help_dialog = None
 
         self._file_badge_var = tk.StringVar(value="No log loaded")
+        self._stack_btn_var = tk.StringVar(value="Filter Stack (0)...")
         self._status_var = tk.StringVar(value="Ready. Import an XES or XES.GZ event log to start.")
         self._elapsed_var = tk.StringVar(value="")
         self._theme_var = tk.StringVar(value=AppTheme.get_current_theme_name())
@@ -66,6 +72,9 @@ class ProcessMiningApp:
     def get_active_log(self):
         return self._active_log
 
+    def get_filter_stack(self):
+        return self._filter_stack
+
     # methods
     def _build_layout(self):
         palette = AppTheme.get_palette()
@@ -73,7 +82,7 @@ class ProcessMiningApp:
         self._root.rowconfigure(4, weight=1)
 
         # top bar: soft Disco-inspired unified header + navigation + theme selector
-        self._header_bar = tk.Frame(self._root, bg=palette["BG_HEADER"], padx=12, pady=10)
+        self._header_bar = tk.Frame(self._root, bg=palette["BG_HEADER"], padx=8, pady=10)
         self._header_bar.grid(row=0, column=0, sticky="ew")
         self._header_bar.columnconfigure(1, weight=1)
 
@@ -88,7 +97,7 @@ class ProcessMiningApp:
             compound="image",
         )
         self._refresh_brand_logo(palette)
-        self._brand_label.pack(side="left", padx=(0, 10))
+        self._brand_label.pack(side="left", padx=(0, 8))
 
         self._open_btn = ttk.Button(
             self._header_left,
@@ -96,7 +105,7 @@ class ProcessMiningApp:
             style="HeaderPrimary.TButton",
             command=self._prompt_open_xes,
         )
-        self._open_btn.pack(side="left", padx=(0, 6))
+        self._open_btn.pack(side="left", padx=(0, 4))
 
         self._restore_btn = ttk.Button(
             self._header_left,
@@ -120,9 +129,9 @@ class ProcessMiningApp:
             textvariable=self._theme_var,
             values=AppTheme.get_theme_names(),
             state="readonly",
-            width=13,
+            width=11,
         )
-        self._theme_combo.pack(side="left", padx=(0, 6))
+        self._theme_combo.pack(side="left", padx=(0, 4))
         self._theme_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_theme_changed())
 
         self._hints_btn = ttk.Button(
@@ -130,32 +139,35 @@ class ProcessMiningApp:
             text="?",
             style="HeaderSecondary.TButton",
             command=self._toggle_page_hints,
-            width=3,
+            width=2,
         )
-        self._hints_btn.pack(side="left", padx=(0, 5))
+        self._hints_btn.pack(side="left", padx=(0, 4))
 
         self._help_btn = ttk.Button(
             self._header_right,
             text="Help",
             style="HeaderSecondary.TButton",
             command=self._show_help_dialog,
+            width=5,
         )
-        self._help_btn.pack(side="left", padx=(0, 5))
+        self._help_btn.pack(side="left", padx=(0, 4))
 
         ttk.Button(
             self._header_right,
             text="About",
             style="HeaderSecondary.TButton",
             command=self._show_about_dialog,
+            width=5,
         ).pack(side="left")
 
         # subtle hairline border below header
         self._header_divider = tk.Frame(self._root, height=1, bg=palette["BORDER"])
         self._header_divider.grid(row=1, column=0, sticky="ew")
 
-        # slim sub-header bar for the active dataset name (prevents long filenames squeezing navbar)
+        # slim sub-header bar for active dataset badge + filter stack & column mapping triggers
         self._dataset_bar = tk.Frame(self._root, bg=palette["BG_SUBTLE"], padx=16, pady=4)
         self._dataset_bar.grid(row=2, column=0, sticky="ew")
+        self._dataset_bar.columnconfigure(0, weight=1)
         self._dataset_label = tk.Label(
             self._dataset_bar,
             textvariable=self._file_badge_var,
@@ -164,7 +176,25 @@ class ProcessMiningApp:
             font=(AppTheme.FONT_FAMILY, 9),
             anchor="w",
         )
-        self._dataset_label.pack(fill="x", anchor="w")
+        self._dataset_label.grid(row=0, column=0, sticky="ew")
+
+        self._stack_btn = ttk.Button(
+            self._dataset_bar,
+            textvariable=self._stack_btn_var,
+            style="AppSecondary.TButton",
+            command=self.open_filter_stack_dialog,
+            state="disabled",
+        )
+        self._stack_btn.grid(row=0, column=1, sticky="e", padx=(8, 6))
+
+        self._mapping_btn = ttk.Button(
+            self._dataset_bar,
+            text="Column Map...",
+            style="AppSecondary.TButton",
+            command=self.open_column_mapping_dialog,
+            state="disabled",
+        )
+        self._mapping_btn.grid(row=0, column=2, sticky="e")
 
         self._dataset_divider = tk.Frame(self._root, height=1, bg=palette["BORDER"])
         self._dataset_divider.grid(row=3, column=0, sticky="ew")
@@ -176,26 +206,36 @@ class ProcessMiningApp:
         self._content_frame.rowconfigure(0, weight=1)
 
         self._overview_panel = OverviewPanel(self._content_frame, self)
+        self._map_panel = ProcessMapPanel(self._content_frame, self)
         self._query_panel = QueryPanel(self._content_frame, self)
         self._explorer_panel = CaseExplorerPanel(self._content_frame, self)
         self._discovery_panel = DiscoveryPanel(self._content_frame, self)
 
         self._panels = [
             self._overview_panel,
+            self._map_panel,
             self._query_panel,
             self._explorer_panel,
             self._discovery_panel,
         ]
         for panel in self._panels:
             panel.grid(row=0, column=0, sticky="nsew")
+            panel.grid_remove()
 
         self._segmented_nav = SegmentedPillNav(
             self._nav_container,
             labels=self._NAV_LABELS,
             on_select=self.select_panel,
-            segment_width=90,
+            segment_width=86,
         )
         self._segmented_nav.pack()
+
+        self._root.bind_class(
+            "TCombobox",
+            "<<ComboboxSelected>>",
+            self._on_combobox_selected_clear_highlight,
+            add="+",
+        )
 
         self.select_panel(0)
 
@@ -228,7 +268,7 @@ class ProcessMiningApp:
         self._progress_bar.grid(row=0, column=3, sticky="e")
 
     def select_panel(self, panel_or_index):
-        """switch the active workspace view cleanly and flush lazy panels."""
+        """switch the active workspace view cleanly and unmap hidden views for higher FPS."""
         if isinstance(panel_or_index, int):
             target_idx = panel_or_index
         else:
@@ -240,8 +280,11 @@ class ProcessMiningApp:
         self._tour_overlay.hide()
         self._active_panel_index = target_idx
         target_panel = self._panels[target_idx]
+        for panel in self._panels:
+            if panel is not target_panel:
+                panel.grid_remove()
+        target_panel.grid(row=0, column=0, sticky="nsew")
         self._flush_panel_if_dirty(target_panel)
-        target_panel.tkraise()
         self._refresh_nav_styles()
 
     def _toggle_page_hints(self):
@@ -288,8 +331,33 @@ class ProcessMiningApp:
                 animate=True,
             )
 
+    def _on_combobox_selected_clear_highlight(self, event):
+        """clear default Tk combobox selection highlight right after choosing an item."""
+        widget = getattr(event, "widget", None)
+        if widget is None:
+            return
+
+        def _clear():
+            try:
+                if not widget.winfo_exists():
+                    return
+                widget.selection_clear()
+                widget.icursor("end")
+                if str(widget.cget("state")) == "readonly":
+                    self._root.focus_set()
+            except tk.TclError:
+                pass
+
+        _clear()
+        try:
+            widget.after_idle(_clear)
+        except tk.TclError:
+            pass
+
     def _on_theme_changed(self):
         """apply a newly selected visual theme across every panel in real time."""
+        self._theme_combo.selection_clear()
+        self._root.focus_set()
         self.apply_theme(self._theme_var.get())
 
     def apply_theme(self, theme_name):
@@ -450,6 +518,8 @@ class ProcessMiningApp:
         self._progress_bar.start(12)
         self._open_btn.configure(state="disabled")
         self._restore_btn.configure(state="disabled")
+        self._stack_btn.configure(state="disabled")
+        self._mapping_btn.configure(state="disabled")
         self._cancel_btn.configure(state="normal" if allow_cancel else "disabled")
         self._task_start_time = time.perf_counter()
         self._elapsed_var.set("Elapsed: 0s")
@@ -497,6 +567,10 @@ class ProcessMiningApp:
             and self._active_log is not self._original_log
         )
         self._restore_btn.configure(state="normal" if can_restore else "disabled")
+        has_log = self._original_log is not None
+        self._stack_btn.configure(state="normal" if has_log else "disabled")
+        self._mapping_btn.configure(state="normal" if has_log else "disabled")
+        self._stack_btn_var.set(f"Filter Stack ({self._filter_stack.get_step_count()})...")
 
     def _precompute_overview_cache(self, event_log):
         overview_payload = (
@@ -509,21 +583,32 @@ class ProcessMiningApp:
 
     def _apply_active_log(self, event_log, is_sublog=False):
         self._active_log = event_log
-        prefix = "Sublog" if is_sublog else "Log"
-        self._file_badge_var.set(
-            f"{prefix}: {event_log.get_file_name()} "
-            f"({event_log.get_total_cases():,} cases, "
-            f"{event_log.get_total_events():,} events)"
-        )
+        if is_sublog and self._original_log is not None:
+            total_orig = self._original_log.get_total_cases()
+            pct = (event_log.get_total_cases() / total_orig * 100.0) if total_orig > 0 else 0.0
+            self._file_badge_var.set(
+                f"Sublog: {event_log.get_file_name()} "
+                f"({event_log.get_total_cases():,} of {total_orig:,} cases, {pct:.2f}% · "
+                f"{event_log.get_total_events():,} events)"
+            )
+        else:
+            self._file_badge_var.set(
+                f"Log: {event_log.get_file_name()} "
+                f"({event_log.get_total_cases():,} cases, "
+                f"{event_log.get_total_events():,} events)"
+            )
         self._dirty_panels = set(self._panels)
         if 0 <= self._active_panel_index < len(self._panels):
             self._flush_panel_if_dirty(self._panels[self._active_panel_index])
         self._sync_restore_button()
 
-    def activate_sublog(self, sublog_data):
+    def activate_sublog(self, sublog_data, filter_step=None):
         """promote a filtered EventLogData sublog to be the active working log."""
         if sublog_data is None:
             return
+
+        if filter_step is not None:
+            self._filter_stack.add_step(filter_step)
 
         def task(report):
             report("Preparing sublog overview and variant summary...")
@@ -541,9 +626,100 @@ class ProcessMiningApp:
 
         self.run_background_task(task_function=task, on_success=on_ready)
 
+    def add_filter_step_and_apply(self, filter_step):
+        """append a FilterStep to the pipeline stack and replay from the original log."""
+        if self._original_log is None:
+            messagebox.showwarning("No Dataset", "Please open an XES event log first.")
+            return
+        self._filter_stack.add_step(filter_step)
+        self.apply_filter_stack()
+
+    def apply_filter_stack(self, new_stack=None):
+        """apply the active FilterStack sequentially onto the original loaded log."""
+        if new_stack is not None:
+            self._filter_stack = new_stack.clone()
+
+        if self._original_log is None:
+            return
+        if self._filter_stack.is_empty():
+            self._restore_original_log()
+            return
+
+        original = self._original_log
+        stack_copy = self._filter_stack.clone()
+
+        def task(report):
+            filtered_log, summaries = stack_copy.apply_to_log(original, status_callback=report)
+            report("Precomputing filtered overview and variants...")
+            if filtered_log.get_cached_overview() is None:
+                self._precompute_overview_cache(filtered_log)
+            return filtered_log, summaries
+
+        def on_applied(payload):
+            filtered_log, summaries = payload
+            self._apply_active_log(filtered_log, is_sublog=True)
+            self.set_status(
+                f"Applied {len(summaries)} filter step(s): "
+                f"{filtered_log.get_total_cases():,} cases, {filtered_log.get_total_events():,} events remain."
+            )
+
+        self.run_background_task(task_function=task, on_success=on_applied)
+
+    def open_filter_stack_dialog(self):
+        if self._original_log is None:
+            messagebox.showinfo("No Dataset", "Open an XES event log first.")
+            return
+        FilterStackDialog(
+            self._root,
+            filter_stack=self._filter_stack,
+            on_apply_callback=self.apply_filter_stack,
+        )
+
+    def open_column_mapping_dialog(self):
+        if self._original_log is None:
+            messagebox.showinfo("No Dataset", "Open an XES event log first.")
+            return
+        ColumnMappingDialog(
+            self._root,
+            event_log=self._original_log,
+            on_apply_callback=self._apply_column_mapping,
+        )
+
+    def _apply_column_mapping(self, mapping_payload):
+        if self._original_log is None:
+            return
+        source_log = self._original_log
+
+        def task(report):
+            report("Re-mapping columns and rebuilding trace caches...")
+            remapped = self._log_loader.remap_log(
+                event_log=source_log,
+                case_column=mapping_payload["case_column"],
+                activity_column=mapping_payload["activity_column"],
+                timestamp_column=mapping_payload["timestamp_column"],
+                lifecycle_column=mapping_payload["lifecycle_column"],
+                resource_column=mapping_payload["resource_column"],
+                status_callback=report,
+            )
+            self._precompute_overview_cache(remapped)
+            return remapped
+
+        def on_mapped(remapped):
+            self._filter_stack.clear()
+            self._original_log = remapped
+            self._apply_active_log(remapped, is_sublog=False)
+            self.set_status(
+                f"Applied column mapping (case={remapped.get_case_column()}, "
+                f"activity={remapped.get_activity_column()}, "
+                f"resource={remapped.get_resource_column() or 'none'})."
+            )
+
+        self.run_background_task(task_function=task, on_success=on_mapped)
+
     def _restore_original_log(self):
         if self._original_log is None:
             return
+        self._filter_stack.clear()
         self._apply_active_log(self._original_log, is_sublog=False)
         self.set_status(
             f"Restored original log '{self._original_log.get_file_name()}' "
@@ -568,6 +744,7 @@ class ProcessMiningApp:
             return event_log
 
         def on_loaded(event_log):
+            self._filter_stack.clear()
             self._original_log = event_log
             self._apply_active_log(event_log, is_sublog=False)
             self.set_status(
@@ -591,12 +768,12 @@ class ProcessMiningApp:
             f"- Matplotlib: {env_info['matplotlib_version']}\n"
             f"- Platform: {env_info['platform']}\n\n"
             "Capabilities:\n"
-            "- XES / XES.GZ import with original timezone preservation & trace sorting\n"
-            "- General-purpose case/event query filters, attributes, lifecycles & top-K variants\n"
-            "- Sublog chaining and .xes / .xes.gz export\n"
-            "- Case Explorer with full ordered traces and CSV export\n"
-            "- Process Discovery (Alpha Miner, Heuristics Miner & Inductive Miner)\n"
-            "- Petri net visualization (zoom/fit + PNG/SVG export)\n"
-            "- Soundness check, 4 quality dimensions & multi-miner comparison table"
+            "- XES / XES.GZ import with timezone preservation, custom column mapping & trace sorting\n"
+            "- Global, Activity, Resource, Variant & Attribute Value distributions\n"
+            "- Interactive Directly-Follows Process Map (DFG) with frequency & performance sliders\n"
+            "- Composable Filter Stack (.json save/load) & .xes/.xes.gz sublog export\n"
+            "- Variant-to-Case drilldown with full ordered traces and evidence highlighting\n"
+            "- Process Discovery (Alpha, Heuristics & Inductive Miners) with side-by-side comparison\n"
+            "- Interactive Petri net viewer + PNG, SVG, PNML, CSV & Run Summary JSON exports"
         )
         messagebox.showinfo("About Pebble", about_message)

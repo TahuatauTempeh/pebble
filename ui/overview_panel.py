@@ -17,9 +17,11 @@ class OverviewPanel(BasePanel):
     _SIDEBAR_VIEWS = [
         ("overview", "Global Statistics", "Summary metrics, extremes & log mapping"),
         ("activities", "Activity Frequencies", "Event share & case coverage per activity"),
+        ("resources", "Resources", "Event share & case coverage per mapped resource"),
         ("durations", "Case Durations", "Searchable & sortable trace durations"),
         ("variants", "Case Variants", "Unique activity sequences ranked by frequency"),
         ("attributes", "Available Attributes", "Detected XES columns, types & completeness"),
+        ("attribute_values", "Attribute Values", "Distinct value frequency table for any column"),
     ]
 
     # constructor
@@ -38,6 +40,8 @@ class OverviewPanel(BasePanel):
         self._active_view_key = "overview"
         self._sidebar_buttons = {}
         self._view_frames = {}
+        self._resources_dirty = False
+        self._attr_values_dirty = False
 
         self._total_cases_var = tk.StringVar(value="-")
         self._total_events_var = tk.StringVar(value="-")
@@ -54,6 +58,13 @@ class OverviewPanel(BasePanel):
         self._case_sort_var = tk.StringVar(value="Original Order")
         self._case_count_hint_var = tk.StringVar(value="")
         self._variant_hint_var = tk.StringVar(value="")
+        self._resource_hint_var = tk.StringVar(
+            value="Load an event log to inspect resource frequencies."
+        )
+        self._attr_val_col_var = tk.StringVar(value="")
+        self._attr_val_search_var = tk.StringVar(value="")
+        self._attr_val_hint_var = tk.StringVar(value="")
+        self._attr_val_df = None
 
         super().__init__(parent, app_controller)
 
@@ -287,10 +298,74 @@ class OverviewPanel(BasePanel):
         attr_container.grid(row=0, column=0, sticky="nsew")
         self._view_frames["attributes"] = attr_view
 
+        # view 6: resource frequencies
+        res_view = ttk.Frame(self._stage_stack)
+        res_view.grid(row=0, column=0, sticky="nsew")
+        res_view.rowconfigure(1, weight=1)
+        res_view.columnconfigure(0, weight=1)
+        ttk.Label(
+            res_view,
+            textvariable=self._resource_hint_var,
+            style="Muted.TLabel",
+        ).grid(row=0, column=0, sticky="w", pady=(0, 8))
+        res_container, self._resource_tree = self.create_scrollable_treeview(
+            res_view,
+            columns=("resource", "event_count", "case_count", "event_share_pct", "case_coverage_pct"),
+            headings=("Resource", "Event Count", "Unique Cases", "Event Share (%)", "Case Coverage (%)"),
+            column_widths=(360, 120, 120, 140, 150),
+        )
+        res_container.grid(row=1, column=0, sticky="nsew")
+        self._view_frames["resources"] = res_view
+
+        # view 7: attribute value distribution
+        attr_val_view = ttk.Frame(self._stage_stack)
+        attr_val_view.grid(row=0, column=0, sticky="nsew")
+        attr_val_view.rowconfigure(1, weight=1)
+        attr_val_view.columnconfigure(0, weight=1)
+
+        av_bar = ttk.Frame(attr_val_view, padding=(0, 0, 0, 8))
+        av_bar.grid(row=0, column=0, sticky="ew")
+        ttk.Label(av_bar, text="Attribute Column:").pack(side="left", padx=(0, 6))
+        self._attr_val_combo = ttk.Combobox(
+            av_bar,
+            textvariable=self._attr_val_col_var,
+            state="readonly",
+            width=26,
+        )
+        self._attr_val_combo.pack(side="left", padx=(0, 12))
+        self._attr_val_combo.bind(
+            "<<ComboboxSelected>>",
+            lambda _e: self._refresh_attribute_value_dist(),
+        )
+        ttk.Label(av_bar, text="Search Value:").pack(side="left", padx=(0, 6))
+        av_search_entry = ttk.Entry(
+            av_bar,
+            textvariable=self._attr_val_search_var,
+            width=20,
+        )
+        av_search_entry.pack(side="left", padx=(0, 6))
+        av_search_entry.bind("<Return>", lambda _e: self._render_attribute_value_table())
+        ttk.Button(
+            av_bar,
+            text="Filter",
+            style="AppSecondary.TButton",
+            command=self._render_attribute_value_table,
+        ).pack(side="left", padx=(0, 10))
+        ttk.Label(av_bar, textvariable=self._attr_val_hint_var, style="Muted.TLabel").pack(side="right")
+
+        av_container, self._attr_val_tree = self.create_scrollable_treeview(
+            attr_val_view,
+            columns=("value", "event_count", "case_count", "event_share_pct", "case_coverage_pct"),
+            headings=("Value", "Event Count", "Unique Cases", "Event Share (%)", "Case Coverage (%)"),
+            column_widths=(360, 120, 120, 140, 150),
+        )
+        av_container.grid(row=1, column=0, sticky="nsew")
+        self._view_frames["attribute_values"] = attr_val_view
+
         self.select_view("overview")
 
     def select_view(self, view_key):
-        """switch the active sidebar section view cleanly."""
+        """switch the active sidebar section view cleanly and flush lazy views on demand."""
         if view_key not in self._view_frames:
             return
         self._active_view_key = view_key
@@ -299,7 +374,17 @@ class OverviewPanel(BasePanel):
                 self._view_title_var.set(label)
                 self._view_subtitle_var.set(subtitle)
                 break
-        self._view_frames[view_key].tkraise()
+        if view_key == "resources" and self._resources_dirty and self._event_log is not None:
+            self._resources_dirty = False
+            self._populate_resource_distribution()
+        elif view_key == "attribute_values" and self._attr_values_dirty and self._event_log is not None:
+            self._attr_values_dirty = False
+            self._populate_attribute_value_choices()
+        for key, frame in self._view_frames.items():
+            if key == view_key:
+                frame.grid(row=0, column=0, sticky="nsew")
+            else:
+                frame.grid_remove()
         self._refresh_sidebar_styles()
 
     def _refresh_sidebar_styles(self):
@@ -369,6 +454,20 @@ class OverviewPanel(BasePanel):
                 "Detected Attributes",
                 "Every XES column found in the log with completeness and unique counts.",
                 "top",
+            ))
+        elif self._active_view_key == "resources":
+            hints.append((
+                self._resource_tree,
+                "Resource Frequencies",
+                "Workload distribution across resources (use 'Column Map...' if your log uses org:group).",
+                "top",
+            ))
+        elif self._active_view_key == "attribute_values":
+            hints.append((
+                self._attr_val_combo,
+                "Inspect Any Column",
+                "Pick any event/case attribute to view all value frequencies and missing counts.",
+                "bottom",
             ))
         return hints
 
@@ -456,14 +555,111 @@ class OverviewPanel(BasePanel):
         )
         self._render_variant_page()
         self._apply_case_search()
+        self._resources_dirty = True
+        self._attr_values_dirty = True
+        if self._active_view_key == "resources":
+            self._resources_dirty = False
+            self._populate_resource_distribution()
+        elif self._active_view_key == "attribute_values":
+            self._attr_values_dirty = False
+            self._populate_attribute_value_choices()
 
     def reset_view(self):
         self._case_search_var.set("")
         self._case_sort_var.set("Original Order")
+        self._attr_val_search_var.set("")
         self._case_page = 0
         self._variant_page = 0
         if self._event_log is not None:
             self._apply_case_search()
+            self._render_attribute_value_table()
+
+    def _populate_resource_distribution(self):
+        if self._event_log is None:
+            return
+        if not self._event_log.has_resource():
+            self._resource_hint_var.set(
+                "No resource column is mapped in this log. Click 'Column Map...' in the sub-header to map e.g. 'org:group'."
+            )
+            self._resource_tree.delete(*self._resource_tree.get_children())
+            return
+
+        res_col = self._event_log.get_resource_column()
+        resource_df = self._overview_calculator.build_resource_frequency_table(self._event_log)
+        self._resource_hint_var.set(
+            f"Mapped resource column: '{res_col}' ({len(resource_df):,} distinct value(s))"
+        )
+        self.populate_treeview(
+            self._resource_tree,
+            resource_df,
+            ["resource", "event_count", "case_count", "event_share_pct", "case_coverage_pct"],
+            max_rows=500,
+            formatters={
+                "event_count": lambda value: f"{int(value):,}",
+                "case_count": lambda value: f"{int(value):,}",
+                "event_share_pct": lambda value: f"{float(value):.2f}%",
+                "case_coverage_pct": lambda value: f"{float(value):.2f}%",
+            },
+        )
+
+    def _populate_attribute_value_choices(self):
+        if self._event_log is None:
+            return
+        cols = self._event_log.get_available_columns()
+        self._attr_val_combo.configure(values=cols)
+        current = self._attr_val_col_var.get()
+        if not current or current not in cols:
+            default_col = self._event_log.get_activity_column()
+            if default_col not in cols and cols:
+                default_col = cols[0]
+            self._attr_val_col_var.set(default_col or "")
+        self._refresh_attribute_value_dist()
+
+    def _refresh_attribute_value_dist(self):
+        if self._event_log is None:
+            return
+        col_name = self._attr_val_col_var.get().strip()
+        if not col_name:
+            self._attr_val_df = None
+            self._attr_val_tree.delete(*self._attr_val_tree.get_children())
+            self._attr_val_hint_var.set("")
+            return
+
+        dist_df, total_unique = self._overview_calculator.build_attribute_value_distribution(
+            self._event_log,
+            col_name,
+        )
+        self._attr_val_df = dist_df
+        self._attr_val_total_unique = total_unique
+        self._render_attribute_value_table()
+
+    def _render_attribute_value_table(self):
+        if self._attr_val_df is None:
+            self._attr_val_tree.delete(*self._attr_val_tree.get_children())
+            return
+
+        df = self._attr_val_df
+        query = self._attr_val_search_var.get().strip().lower()
+        if query and not df.empty:
+            df = df[df["value"].astype(str).str.lower().str.contains(query, regex=False)]
+
+        self.populate_treeview(
+            self._attr_val_tree,
+            df,
+            ["value", "event_count", "case_count", "event_share_pct", "case_coverage_pct"],
+            max_rows=500,
+            formatters={
+                "event_count": lambda value: f"{int(value):,}",
+                "case_count": lambda value: f"{int(value):,}",
+                "event_share_pct": lambda value: f"{float(value):.2f}%",
+                "case_coverage_pct": lambda value: f"{float(value):.2f}%",
+            },
+        )
+        total_unique = getattr(self, "_attr_val_total_unique", len(self._attr_val_df))
+        if query:
+            self._attr_val_hint_var.set(f"{len(df):,} matching of {total_unique:,} unique value(s)")
+        else:
+            self._attr_val_hint_var.set(f"{total_unique:,} unique value(s)")
 
     def _apply_case_search(self):
         if self._event_log is None:
