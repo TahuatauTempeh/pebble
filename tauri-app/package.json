@@ -1,0 +1,18 @@
+{
+  "name": "pebble-tauri",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Tauri v2 desktop frontend for Pebble Process Mining",
+  "scripts": {
+    "dev": "tauri dev",
+    "tauri": "tauri",
+    "build": "tauri build"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.4.0",
+    "@tauri-apps/plugin-dialog": "^2.2.0"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.4.0"
+  }
+}

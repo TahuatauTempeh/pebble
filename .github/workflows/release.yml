@@ -1,4 +1,4 @@
-name: Build & Release Standalone Pebble Apps
+name: Build & Release Standalone Pebble Tauri Apps
 
 on:
   push:
@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.platform }})
+    name: Build Tauri (${{ matrix.platform }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -19,10 +19,13 @@ jobs:
         include:
           - os: macos-latest
             platform: macOS-arm64
+            target_triple: aarch64-apple-darwin
           - os: windows-latest
             platform: Windows-x64
+            target_triple: x86_64-pc-windows-msvc
           - os: ubuntu-latest
             platform: Linux-x64
+            target_triple: x86_64-unknown-linux-gnu
 
     steps:
       - name: Checkout repository
@@ -34,62 +37,90 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Install Linux Tkinter system package
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux Tauri system dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-tk
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            python3-tk
 
       - name: Install Python dependencies and PyInstaller
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt pyinstaller
 
-      - name: Run test suite
+      - name: Run Python test suite
         run: |
           python -m pytest -q
 
-      - name: Build standalone app (macOS)
-        if: runner.os == 'macOS'
+      - name: Build Python backend sidecar (Unix)
+        if: runner.os != 'Windows'
         run: |
-          pyinstaller --noconfirm --windowed --onedir \
-            --name "Pebble" \
-            --add-data "assets:assets" \
-            --hidden-import PIL._tkinter_finder \
+          pyinstaller --noconfirm --onefile \
+            --name "pebble-backend" \
+            --paths . \
             --collect-all pm4py \
-            main.py
-          mkdir -p release_artifacts
-          ditto -c -k --sequesterRsrc --keepParent dist/Pebble.app release_artifacts/Pebble-macOS-arm64.zip
+            backend/server.py
+          mkdir -p tauri-app/src-tauri/binaries
+          cp dist/pebble-backend "tauri-app/src-tauri/binaries/pebble-backend-${{ matrix.target_triple }}"
+          chmod +x "tauri-app/src-tauri/binaries/pebble-backend-${{ matrix.target_triple }}"
 
-      - name: Build standalone app (Windows)
+      - name: Build Python backend sidecar (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          pyinstaller --noconfirm --windowed --onefile `
-            --name "Pebble" `
-            --add-data "assets;assets" `
-            --hidden-import PIL._tkinter_finder `
+          pyinstaller --noconfirm --onefile --noconsole `
+            --name "pebble-backend" `
+            --paths . `
             --collect-all pm4py `
-            main.py
-          New-Item -ItemType Directory -Force -Path release_artifacts | Out-Null
-          Copy-Item dist/Pebble.exe release_artifacts/Pebble-Windows-x64.exe
+            backend/server.py
+          New-Item -ItemType Directory -Force -Path tauri-app/src-tauri/binaries | Out-Null
+          Copy-Item dist/pebble-backend.exe "tauri-app/src-tauri/binaries/pebble-backend-${{ matrix.target_triple }}.exe"
 
-      - name: Build standalone app (Linux)
+      - name: Install Tauri npm packages and build bundle
+        working-directory: tauri-app
+        run: |
+          npm install
+          npx tauri build --config src-tauri/tauri.release.conf.json
+
+      - name: Collect macOS release bundles
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p release_artifacts
+          cp tauri-app/src-tauri/target/release/bundle/dmg/*.dmg release_artifacts/ || true
+          ditto -c -k --sequesterRsrc --keepParent tauri-app/src-tauri/target/release/bundle/macos/Pebble.app release_artifacts/Pebble-macOS-arm64.zip
+
+      - name: Collect Windows release bundles
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path release_artifacts | Out-Null
+          Get-ChildItem tauri-app/src-tauri/target/release/bundle/nsis/*.exe -ErrorAction SilentlyContinue | Copy-Item -Destination release_artifacts/
+          Get-ChildItem tauri-app/src-tauri/target/release/bundle/msi/*.msi -ErrorAction SilentlyContinue | Copy-Item -Destination release_artifacts/
+
+      - name: Collect Linux release bundles
         if: runner.os == 'Linux'
         run: |
-          pyinstaller --noconfirm --windowed --onefile \
-            --name "Pebble" \
-            --add-data "assets:assets" \
-            --hidden-import PIL._tkinter_finder \
-            --collect-all pm4py \
-            main.py
           mkdir -p release_artifacts
-          tar -czf release_artifacts/Pebble-Linux-x64.tar.gz -C dist Pebble
+          cp tauri-app/src-tauri/target/release/bundle/appimage/*.AppImage release_artifacts/ || true
+          cp tauri-app/src-tauri/target/release/bundle/deb/*.deb release_artifacts/ || true
 
-      - name: Upload build artifact
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: pebble-${{ matrix.platform }}
+          name: pebble-tauri-${{ matrix.platform }}
           path: release_artifacts/*
 
   release:

@@ -157,7 +157,10 @@ def test_process_map_builder_and_renderers(tmp_path):
     # render with matplotlib fallback directly (always available)
     png_path = tmp_path / "map_lr.png"
     svg_path = tmp_path / "map_tb.svg"
-    MatplotlibProcessMapRenderer(rankdir="LR").render_to_file(full_map, str(png_path))
+    lr_renderer = MatplotlibProcessMapRenderer(rankdir="LR")
+    svg_fast = lr_renderer.render_to_svg_string(full_map)
+    assert "<svg" in svg_fast and "<path" in svg_fast and "<text" in svg_fast
+    lr_renderer.render_to_file(full_map, str(png_path))
     MatplotlibProcessMapRenderer(rankdir="TB").render_to_file(proj_map, str(svg_path))
     assert png_path.exists() and png_path.stat().st_size > 1000
     assert svg_path.exists() and "<svg" in svg_path.read_text(encoding="utf-8").lower()

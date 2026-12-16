@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import tempfile
 import textwrap
+from xml.sax.saxutils import escape as xml_escape
 
 import matplotlib
 matplotlib.use("Agg")
@@ -159,6 +160,11 @@ class ProcessMapData:
 class ProcessMapBuilder:
     """computes Disco-style DFG ProcessMapData cleanly from any EventLogData."""
 
+    # constructor
+    def __init__(self):
+        # attributes
+        self._projection_cache = {}
+
     # methods
     def build_map(
         self,
@@ -176,6 +182,45 @@ class ProcessMapBuilder:
         clamped_act_pct = max(1, min(100, int(round(float(activity_pct)))))
         clamped_path_pct = max(1, min(100, int(round(float(path_pct)))))
 
+        cache_key = (id(event_log), event_log.get_total_events(), clamped_act_pct)
+        cached_proj = self._projection_cache.get(cache_key)
+
+        if cached_proj is None:
+            cached_proj = self._compute_projection(event_log, clamped_act_pct)
+            self._projection_cache[cache_key] = cached_proj
+            while len(self._projection_cache) > 10:
+                oldest_key = next(iter(self._projection_cache))
+                self._projection_cache.pop(oldest_key, None)
+
+        kept_activities = cached_proj["kept_activities"]
+        start_activities = cached_proj["start_activities"]
+        end_activities = cached_proj["end_activities"]
+        all_edges = cached_proj["all_edges"]
+        hidden_case_count = cached_proj["hidden_case_count"]
+        total_cases = cached_proj["total_cases"]
+        total_activities_in_log = cached_proj["total_activities_in_log"]
+
+        filtered_edges = self._filter_edges_by_path_pct(
+            all_edges=all_edges,
+            kept_activities=set(kept_activities.keys()),
+            path_pct=clamped_path_pct,
+        )
+
+        return ProcessMapData(
+            activities=kept_activities,
+            edges=filtered_edges,
+            start_activities=start_activities,
+            end_activities=end_activities,
+            metric_mode=metric_mode,
+            activity_pct=clamped_act_pct,
+            path_pct=clamped_path_pct,
+            hidden_case_count=hidden_case_count,
+            total_cases=total_cases,
+            total_activities_in_log=total_activities_in_log,
+            total_edges_before_filter=len(all_edges),
+        )
+
+    def _compute_projection(self, event_log, clamped_act_pct):
         dataframe = event_log.get_dataframe()
         case_col = event_log.get_case_column()
         act_col = event_log.get_activity_column()
@@ -271,25 +316,15 @@ class ProcessMapBuilder:
                         "total_sec": float(row["total_sec"]),
                     }
 
-        filtered_edges = self._filter_edges_by_path_pct(
-            all_edges=all_edges,
-            kept_activities=kept_set,
-            path_pct=clamped_path_pct,
-        )
-
-        return ProcessMapData(
-            activities=kept_activities,
-            edges=filtered_edges,
-            start_activities=start_activities,
-            end_activities=end_activities,
-            metric_mode=metric_mode,
-            activity_pct=clamped_act_pct,
-            path_pct=clamped_path_pct,
-            hidden_case_count=hidden_case_count,
-            total_cases=total_cases,
-            total_activities_in_log=total_activities_in_log,
-            total_edges_before_filter=len(all_edges),
-        )
+        return {
+            "kept_activities": kept_activities,
+            "start_activities": start_activities,
+            "end_activities": end_activities,
+            "all_edges": all_edges,
+            "hidden_case_count": hidden_case_count,
+            "total_cases": total_cases,
+            "total_activities_in_log": total_activities_in_log,
+        }
 
     @staticmethod
     def _filter_edges_by_path_pct(all_edges, kept_activities, path_pct):
@@ -485,8 +520,232 @@ class MatplotlibProcessMapRenderer(BaseProcessMapRenderer):
         return True
 
     # methods
+    def render_to_svg_string(self, map_data):
+        """generate a lightweight native SVG string in milliseconds without Matplotlib overhead."""
+        activities = map_data.get_activities()
+        edges = map_data.get_edges()
+        starts = map_data.get_start_activities()
+        ends = map_data.get_end_activities()
+        metric_mode = map_data.get_metric_mode()
+
+        node_specs = self._compute_node_specs(activities, metric_mode)
+        layers = self._assign_layers(activities, edges, starts)
+        positions = self._compute_positions(layers, activities)
+
+        placed_boxes = [
+            (
+                positions[act][0],
+                positions[act][1],
+                node_specs[act]["w"] * 0.52,
+                node_specs[act]["h"] * 0.55,
+            )
+            for act in activities
+            if act in positions
+        ]
+        placed_labels = []
+        extra_bounds_x = []
+        extra_bounds_y = []
+
+        max_weight = max(
+            [map_data.get_edge_weight(stats) for stats in edges.values()] + [1.0]
+        )
+
+        edge_paths = []
+        edge_labels = []
+
+        # endpoint dashed connectors (top 6 when crowded)
+        for anchor_key, counts, is_start in (
+            ("__START__", starts, True),
+            ("__END__", ends, False),
+        ):
+            if anchor_key not in positions or not counts:
+                continue
+            ax_x, ax_y = positions[anchor_key]
+            items = [
+                (act, cnt)
+                for act, cnt in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+                if act in positions
+            ]
+            if len(items) > 10:
+                items = items[:6]
+            color = "#16a34a" if is_start else "#dc2626"
+            marker_id = "arrow-green" if is_start else "arrow-red"
+            badge_r = 0.34
+            for idx, (act, _cnt) in enumerate(items):
+                nx, ny = positions[act]
+                nw, nh = node_specs[act]["w"], node_specs[act]["h"]
+                if self._rankdir == "LR":
+                    pt_badge = (ax_x + (badge_r if is_start else -badge_r), ax_y)
+                    pt_node = (nx - nw * 0.5 if is_start else nx + nw * 0.5, ny)
+                else:
+                    pt_badge = (ax_x, ax_y + (-badge_r if is_start else badge_r))
+                    pt_node = (nx, ny + nh * 0.5 if is_start else ny - nh * 0.5)
+                s_pt, e_pt = (pt_badge, pt_node) if is_start else (pt_node, pt_badge)
+                rad = 0.12 if idx % 2 == 0 else -0.12
+                ctrl = self._arc_ctrl_point(s_pt, e_pt, rad)
+                edge_paths.append((s_pt, ctrl, e_pt, color, 1.4, 0.45, True, marker_id))
+
+        sorted_edges = sorted(
+            edges.items(),
+            key=lambda item: map_data.get_edge_weight(item[1]),
+        )
+        for (src, dst), stats in sorted_edges:
+            if src not in positions or dst not in positions:
+                continue
+            sx, sy = positions[src]
+            dx, dy = positions[dst]
+            sw, sh = node_specs[src]["w"], node_specs[src]["h"]
+            dw, dh = node_specs[dst]["w"], node_specs[dst]["h"]
+            weight = map_data.get_edge_weight(stats)
+            stroke_w = 1.3 + 3.4 * (weight / max_weight if max_weight > 0 else 0.0)
+            label = map_data.format_edge_label(stats)
+
+            if src == dst:
+                loop_top = sy + sh * 0.5 + 0.95
+                s_pt = (sx - sw * 0.18, sy + sh * 0.5)
+                e_pt = (sx + sw * 0.18, sy + sh * 0.5)
+                ctrl = (sx, loop_top + 0.25)
+                edge_paths.append((s_pt, ctrl, e_pt, "#475569", stroke_w, 0.85, False, "arrow-dark"))
+                lx, ly = self._nudge_label_position(sx, loop_top, placed_labels, placed_boxes)
+                placed_labels.append((lx, ly))
+                extra_bounds_y.append(ly + 0.45)
+                edge_labels.append((lx, ly, label, "#f8fafc"))
+                continue
+
+            has_reverse = (dst, src) in edges and src != dst
+            if self._rankdir == "LR":
+                is_backward = dx < sx - 0.1
+                is_same_layer = abs(dx - sx) <= 0.1
+            else:
+                is_backward = dy > sy + 0.1
+                is_same_layer = abs(dy - sy) <= 0.1
+
+            s_pt, e_pt, rad = self._compute_edge_ports(
+                sx, sy, sw, sh, dx, dy, dw, dh, is_backward, is_same_layer, has_reverse
+            )
+            ctrl = self._arc_ctrl_point(s_pt, e_pt, rad)
+            edge_paths.append(
+                (s_pt, ctrl, e_pt, "#334155", stroke_w, 0.78 if is_backward else 0.88, False, "arrow-dark")
+            )
+
+            t_param = 0.5 if not has_reverse else (0.38 if src < dst else 0.62)
+            px, py = self._point_on_arc(s_pt, e_pt, rad, t_param=t_param)
+            if is_backward:
+                extra_bounds_x.append(px)
+                extra_bounds_y.append(py + (0.45 if rad > 0 else -0.45))
+            lx, ly = self._nudge_label_position(px, py, placed_labels, placed_boxes)
+            placed_labels.append((lx, ly))
+            edge_labels.append((lx, ly, label, "#ffffff"))
+
+        all_xs = [pos[0] for pos in positions.values()] + extra_bounds_x
+        all_ys = [pos[1] for pos in positions.values()] + extra_bounds_y
+        max_w = max([s["w"] for s in node_specs.values()] + [1.8])
+        max_h = max([s["h"] for s in node_specs.values()] + [0.9])
+        min_x = min(all_xs) - max_w * 0.75
+        max_x = max(all_xs) + max_w * 0.75
+        min_y = min(all_ys) - max_h * 0.95
+        max_y = max(all_ys) + max_h * 0.95
+
+        px_unit = 72.0
+        width_px = max(320.0, (max_x - min_x) * px_unit)
+        height_px = max(220.0, (max_y - min_y) * px_unit)
+
+        def to_px(pt):
+            return ((pt[0] - min_x) * px_unit, (max_y - pt[1]) * px_unit)
+
+        parts = [
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {width_px:.1f} {height_px:.1f}" '
+            f'width="{width_px:.1f}" height="{height_px:.1f}" style="font-family:-apple-system,Helvetica,Arial,sans-serif">',
+            '<rect width="100%" height="100%" fill="#ffffff"/>',
+            "<defs>"
+            '<marker id="arrow-dark" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#334155"/></marker>'
+            '<marker id="arrow-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#16a34a"/></marker>'
+            '<marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#dc2626"/></marker>'
+            "</defs>",
+        ]
+
+        for s_pt, ctrl, e_pt, color, sw_px, alpha, dashed, marker_id in edge_paths:
+            x1, y1 = to_px(s_pt)
+            cx, cy = to_px(ctrl)
+            x2, y2 = to_px(e_pt)
+            dash_attr = ' stroke-dasharray="5,4"' if dashed else ""
+            parts.append(
+                f'<path d="M {x1:.1f} {y1:.1f} Q {cx:.1f} {cy:.1f} {x2:.1f} {y2:.1f}" '
+                f'fill="none" stroke="{color}" stroke-width="{sw_px:.2f}" stroke-opacity="{alpha:.2f}"'
+                f'{dash_attr} marker-end="url(#{marker_id})"/>'
+            )
+
+        max_act_count = max([info["event_count"] for info in activities.values()] + [1])
+        for act, info in activities.items():
+            nx, ny = to_px(positions[act])
+            spec = node_specs[act]
+            bw = spec["w"] * px_unit
+            bh = spec["h"] * px_unit
+            ratio = info["event_count"] / max_act_count
+            fill_hex = "#dbeafe" if ratio >= 0.55 else ("#eff6ff" if ratio >= 0.2 else "#f8fafc")
+            parts.append(
+                f'<rect x="{nx - bw / 2.0:.1f}" y="{ny - bh / 2.0:.1f}" width="{bw:.1f}" height="{bh:.1f}" '
+                f'rx="10" ry="10" fill="{fill_hex}" stroke="#2563eb" stroke-width="1.6"/>'
+            )
+            lines = spec["label"].split("\n")
+            line_h = 13.5
+            start_y = ny - ((len(lines) - 1) * line_h) / 2.0
+            for i, line in enumerate(lines):
+                parts.append(
+                    f'<text x="{nx:.1f}" y="{start_y + i * line_h:.1f}" text-anchor="middle" '
+                    f'dominant-baseline="central" font-size="11" font-weight="700" fill="#0f172a">'
+                    f"{xml_escape(line)}</text>"
+                )
+
+        if "__START__" in positions:
+            sx, sy = to_px(positions["__START__"])
+            r_px = 0.32 * px_unit
+            parts.append(
+                f'<circle cx="{sx:.1f}" cy="{sy:.1f}" r="{r_px:.1f}" fill="#16a34a" stroke="#15803d" stroke-width="1.8"/>'
+                f'<text x="{sx:.1f}" y="{sy:.1f}" text-anchor="middle" dominant-baseline="central" '
+                f'font-size="11" font-weight="700" fill="#ffffff">Start</text>'
+            )
+
+        if "__END__" in positions:
+            ex, ey = to_px(positions["__END__"])
+            r_px = 0.32 * px_unit
+            parts.append(
+                f'<circle cx="{ex:.1f}" cy="{ey:.1f}" r="{r_px:.1f}" fill="#dc2626" stroke="#991b1b" stroke-width="1.8"/>'
+                f'<text x="{ex:.1f}" y="{ey:.1f}" text-anchor="middle" dominant-baseline="central" '
+                f'font-size="11" font-weight="700" fill="#ffffff">End</text>'
+            )
+
+        for lx, ly, label, bg_hex in edge_labels:
+            px_x, px_y = to_px((lx, ly))
+            pill_w = max(32.0, len(label) * 6.5 + 10.0)
+            pill_h = 17.0
+            parts.append(
+                f'<rect x="{px_x - pill_w / 2.0:.1f}" y="{px_y - pill_h / 2.0:.1f}" width="{pill_w:.1f}" height="{pill_h:.1f}" '
+                f'rx="5" ry="5" fill="{bg_hex}" fill-opacity="0.92" stroke="#cbd5e1" stroke-width="0.8"/>'
+                f'<text x="{px_x:.1f}" y="{px_y:.1f}" text-anchor="middle" dominant-baseline="central" '
+                f'font-size="10.2" font-weight="600" fill="#0f172a">{xml_escape(label)}</text>'
+            )
+
+        parts.append("</svg>")
+        return "".join(parts)
+
+    @staticmethod
+    def _arc_ctrl_point(start_pt, end_pt, rad):
+        x1, y1 = start_pt
+        x2, y2 = end_pt
+        mx = 0.5 * (x1 + x2)
+        my = 0.5 * (y1 + y2)
+        dx = x2 - x1
+        dy = y2 - y1
+        return (mx + rad * dy, my - rad * dx)
+
     def render_to_file(self, map_data, output_path, dpi=150):
         self._ensure_parent_dir(output_path)
+        ext = os.path.splitext(output_path)[1].lstrip(".").lower() or "png"
+        if ext == "svg":
+            with open(output_path, "w", encoding="utf-8") as handle:
+                handle.write(self.render_to_svg_string(map_data))
+            return output_path
 
         activities = map_data.get_activities()
         edges = map_data.get_edges()
@@ -676,7 +935,6 @@ class MatplotlibProcessMapRenderer(BaseProcessMapRenderer):
         ax.set_aspect("equal", adjustable="datalim")
 
         fig.tight_layout(pad=0.35)
-        ext = os.path.splitext(output_path)[1].lstrip(".").lower() or "png"
         fig.savefig(output_path, format=ext, bbox_inches="tight", dpi=int(dpi or 150))
         fig.clear()
         return output_path

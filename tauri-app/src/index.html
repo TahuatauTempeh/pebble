@@ -1,0 +1,707 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Pebble — Process Mining</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <!-- Top Header -->
+      <header class="top-header">
+        <div class="header-left">
+          <img class="brand-logo" src="assets/pebble_logo.png" alt="Pebble" />
+          <button id="btn-import" class="btn btn-primary pill">Import XES...</button>
+          <button id="btn-restore" class="btn btn-secondary pill" disabled>Restore</button>
+        </div>
+
+        <nav class="segmented-nav" aria-label="Primary sections" role="tablist">
+          <div class="nav-indicator" id="nav-indicator" aria-hidden="true"></div>
+          <button class="nav-pill active" data-tab="overview" role="tab" aria-selected="true">Overview</button>
+          <button class="nav-pill" data-tab="map" role="tab" aria-selected="false">Map</button>
+          <button class="nav-pill" data-tab="query" role="tab" aria-selected="false">Filter &amp; Query</button>
+          <button class="nav-pill" data-tab="cases" role="tab" aria-selected="false">Cases</button>
+          <button class="nav-pill" data-tab="discovery" role="tab" aria-selected="false">Discovery</button>
+        </nav>
+
+        <div class="header-right">
+          <select id="theme-select" class="select-pill" aria-label="Color theme"></select>
+          <button id="btn-hints" class="btn btn-secondary pill icon-pill" title="Page hints">?</button>
+          <button id="btn-help" class="btn btn-secondary pill">Help</button>
+          <button id="btn-about" class="btn btn-secondary pill">About</button>
+        </div>
+      </header>
+
+      <!-- Slim Sub-Header -->
+      <div class="sub-header">
+        <span id="dataset-badge" class="dataset-badge">No log loaded</span>
+        <div class="sub-header-actions">
+          <button id="btn-filter-stack" class="btn btn-secondary btn-sm pill" disabled>Filter Stack (0)...</button>
+          <button id="btn-column-map" class="btn btn-secondary btn-sm pill" disabled>Column Map...</button>
+        </div>
+      </div>
+
+      <!-- Contextual Page Hints Strip (toggled by '?') -->
+      <div id="hints-strip" class="hints-strip hidden" role="status">
+        <div id="hints-cards" class="hints-cards"></div>
+        <button id="btn-close-hints" class="btn btn-secondary btn-sm pill">Close Hints</button>
+      </div>
+
+      <!-- Main Workspace Views -->
+      <main class="workspace">
+        <!-- 1. OVERVIEW -->
+        <section id="tab-overview" class="tab-panel active">
+          <aside class="sidebar">
+            <div class="sidebar-title">STATISTICS VIEWS</div>
+            <button class="side-btn active" data-ov="overview">Global Statistics</button>
+            <button class="side-btn" data-ov="activities">Activity Frequencies</button>
+            <button class="side-btn" data-ov="resources">Resources</button>
+            <button class="side-btn" data-ov="durations">Case Durations</button>
+            <button class="side-btn" data-ov="variants">Case Variants</button>
+            <button class="side-btn" data-ov="attributes">Available Attributes</button>
+            <button class="side-btn" data-ov="attribute_values">Attribute Values</button>
+          </aside>
+
+          <div class="stage">
+            <div class="stage-header">
+              <h1 id="ov-title">Global Statistics</h1>
+              <p id="ov-subtitle" class="muted">Summary metrics, extremes &amp; log mapping</p>
+            </div>
+
+            <!-- ov: overview -->
+            <div id="ov-view-overview" class="ov-view active">
+              <div class="kpi-grid kpi-3">
+                <div class="kpi-card"><span>Total Cases</span><strong id="kpi-cases">-</strong></div>
+                <div class="kpi-card"><span>Total Events</span><strong id="kpi-events">-</strong></div>
+                <div class="kpi-card"><span>Unique Activities</span><strong id="kpi-activities">-</strong></div>
+                <div class="kpi-card"><span>Case Variants</span><strong id="kpi-variants">-</strong></div>
+                <div class="kpi-card"><span>Mean Cycle Time (days)</span><strong id="kpi-mean">-</strong></div>
+                <div class="kpi-card"><span>Median Cycle Time (days)</span><strong id="kpi-median">-</strong></div>
+              </div>
+              <div class="card meta-card">
+                <div class="card-title">Dataset Status, Longest / Shortest Cases &amp; Attribute Mapping</div>
+                <pre id="ov-meta" class="meta-text">No event log loaded. Click 'Import XES...' in the top bar to begin.</pre>
+              </div>
+            </div>
+
+            <!-- ov: activities -->
+            <div id="ov-view-activities" class="ov-view">
+              <div class="table-wrapper" tabindex="0" role="region" aria-label="Activity frequencies">
+                <table>
+                  <thead>
+                    <tr><th>Activity Name</th><th>Event Count</th><th>Unique Cases</th><th>Event Share (%)</th><th>Case Coverage (%)</th></tr>
+                  </thead>
+                  <tbody id="ov-activities-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- ov: resources -->
+            <div id="ov-view-resources" class="ov-view">
+              <p id="ov-resources-hint" class="muted toolbar-note"></p>
+              <div class="table-wrapper" tabindex="0" role="region" aria-label="Resource frequencies">
+                <table>
+                  <thead>
+                    <tr><th>Resource</th><th>Event Count</th><th>Unique Cases</th><th>Event Share (%)</th><th>Case Coverage (%)</th></tr>
+                  </thead>
+                  <tbody id="ov-resources-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- ov: durations -->
+            <div id="ov-view-durations" class="ov-view">
+              <div class="toolbar">
+                <label>Search Case ID: <input id="ov-case-search" type="search" placeholder="Filter ID..." /></label>
+                <label>Sort:
+                  <select id="ov-case-sort">
+                    <option value="original">Original Order</option>
+                    <option value="longest">Longest First</option>
+                    <option value="shortest">Shortest First</option>
+                  </select>
+                </label>
+                <div class="pager">
+                  <span id="ov-case-hint" class="muted"></span>
+                  <button id="ov-case-prev" class="btn btn-secondary btn-sm pill">&lt; Prev</button>
+                  <button id="ov-case-next" class="btn btn-secondary btn-sm pill">Next &gt;</button>
+                </div>
+              </div>
+              <div class="table-wrapper" tabindex="0" role="region" aria-label="Case durations">
+                <table>
+                  <thead>
+                    <tr><th>Case ID</th><th>Variant</th><th>Events</th><th>Cycle Time (days)</th><th>Start Timestamp</th><th>End Timestamp</th><th></th></tr>
+                  </thead>
+                  <tbody id="ov-cases-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- ov: variants -->
+            <div id="ov-view-variants" class="ov-view">
+              <div class="toolbar">
+                <span class="muted">Unique activity sequences ranked by frequency.</span>
+                <div class="pager">
+                  <span id="ov-var-hint" class="muted"></span>
+                  <button id="ov-var-prev" class="btn btn-secondary btn-sm pill">&lt; Prev</button>
+                  <button id="ov-var-next" class="btn btn-secondary btn-sm pill">Next &gt;</button>
+                </div>
+              </div>
+              <div class="table-wrapper" tabindex="0" role="region" aria-label="Case variants">
+                <table>
+                  <thead>
+                    <tr><th>Variant Name</th><th>Cases</th><th>Share (%)</th><th>Mean Cycle (days)</th><th>Activity Sequence</th></tr>
+                  </thead>
+                  <tbody id="ov-variants-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- ov: attributes -->
+            <div id="ov-view-attributes" class="ov-view">
+              <div class="table-wrapper" tabindex="0" role="region" aria-label="Available attributes">
+                <table>
+                  <thead>
+                    <tr><th>Attribute Column</th><th>Data Type</th><th>Non-Null Rows</th><th>Missing (%)</th><th>Unique Values</th></tr>
+                  </thead>
+                  <tbody id="ov-attributes-body"></tbody>
+                </table>
+              </div>
+            </div>
+
+            <!-- ov: attribute_values -->
+            <div id="ov-view-attribute_values" class="ov-view">
+              <div class="toolbar">
+                <label>Attribute Column: <select id="ov-av-col"></select></label>
+                <label>Search Value: <input id="ov-av-search" type="search" placeholder="Filter values..." /></label>
+                <span id="ov-av-hint" class="muted" style="margin-left:auto"></span>
+              </div>
+              <div class="table-wrapper" tabindex="0" role="region" aria-label="Attribute values">
+                <table>
+                  <thead>
+                    <tr><th>Value</th><th>Event Count</th><th>Unique Cases</th><th>Event Share (%)</th><th>Case Coverage (%)</th></tr>
+                  </thead>
+                  <tbody id="ov-av-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 2. PROCESS MAP (DFG) -->
+        <section id="tab-map" class="tab-panel column-panel">
+          <div class="card controls-card">
+            <div class="controls-row">
+              <label>Overlay Metric:
+                <select id="map-metric">
+                  <option value="frequency_abs">Absolute Frequency</option>
+                  <option value="frequency_case">Case Frequency</option>
+                  <option value="perf_mean">Performance (Mean)</option>
+                  <option value="perf_median">Performance (Median)</option>
+                  <option value="perf_min">Performance (Min)</option>
+                  <option value="perf_max">Performance (Max)</option>
+                  <option value="perf_total">Performance (Total)</option>
+                </select>
+              </label>
+              <label>Layout:
+                <select id="map-layout">
+                  <option value="LR">Left-to-Right (LR)</option>
+                  <option value="TB">Top-to-Bottom (TB)</option>
+                </select>
+              </label>
+              <label>Renderer:
+                <select id="map-renderer">
+                  <option value="Auto">Auto</option>
+                  <option value="Graphviz">Graphviz</option>
+                  <option value="Built-in Layered">Built-in Layered</option>
+                </select>
+              </label>
+              <button id="btn-map-refresh" class="btn btn-primary pill">Refresh Map</button>
+              <button id="btn-map-png" class="btn btn-secondary pill">Export PNG</button>
+              <button id="btn-map-svg" class="btn btn-secondary pill">Export SVG</button>
+            </div>
+            <div class="sliders-row">
+              <label class="slider-group">
+                <span>Activities:</span>
+                <input id="map-act-slider" type="range" min="10" max="100" value="100" />
+                <strong id="map-act-val">100%</strong>
+              </label>
+              <label class="slider-group">
+                <span>Paths:</span>
+                <input id="map-path-slider" type="range" min="5" max="100" value="20" />
+                <strong id="map-path-val">20%</strong>
+              </label>
+            </div>
+          </div>
+
+          <div class="card strip-card" id="map-summary">
+            Load an XES event log to explore the Directly-Follows Process Map.
+          </div>
+
+          <div class="card viewer-card">
+            <div class="viewer-toolbar">
+              <button id="map-zoom-in" class="btn btn-secondary btn-sm pill">Zoom In (+)</button>
+              <button id="map-zoom-out" class="btn btn-secondary btn-sm pill">Zoom Out (-)</button>
+              <button id="map-zoom-fit" class="btn btn-secondary btn-sm pill">Fit to Window</button>
+              <button id="map-zoom-100" class="btn btn-secondary btn-sm pill">100%</button>
+              <span class="muted">Zoom: <strong id="map-zoom-label">100%</strong></span>
+              <span class="muted viewer-tip">Vector SVG • Scroll / Pinch to zoom • Drag to pan</span>
+            </div>
+            <div id="map-viewport" class="svg-viewport">
+              <div id="map-stage" class="svg-stage"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. FILTER & QUERY -->
+        <section id="tab-query" class="tab-panel">
+          <aside class="sidebar sidebar-wide">
+            <div class="card">
+              <div class="card-title">Filter Rule &amp; Parameters</div>
+              <label class="stack-field">Rule Type:
+                <select id="q-rule">
+                  <option value="all_cases">All Cases &amp; Cycle Time</option>
+                  <option value="contains" selected>Contains Activity</option>
+                  <option value="not_contains">Does Not Contain Activity</option>
+                  <option value="endpoint">Endpoint Activity (First / Last / Both)</option>
+                  <option value="repeated">Repeated Activity (Min Occurrences)</option>
+                  <option value="same_resource">Repeated by Same Resource</option>
+                  <option value="eventually_follows">Eventually Follows (A -&gt; B)</option>
+                  <option value="date_range">Date / Timeframe Filter</option>
+                  <option value="activity_duration">Activity-to-Activity Duration (A -&gt; B)</option>
+                  <option value="case_duration">Case Duration Threshold</option>
+                  <option value="event_activity_filter">Event Activity Filter (Prefix / Contains)</option>
+                  <option value="lifecycle_filter">Lifecycle Filter (Transitions)</option>
+                  <option value="attribute_filter">Attribute Filter (Numeric / Text)</option>
+                  <option value="top_variants">Top-K Frequent Variants</option>
+                </select>
+              </label>
+
+              <div id="q-params" class="query-params">
+                <label class="stack-field" data-param="position">Endpoint Position:
+                  <select id="q-position">
+                    <option value="last">last</option>
+                    <option value="first">first</option>
+                    <option value="both">both</option>
+                  </select>
+                </label>
+                <label class="stack-field" data-param="activity_a">Activity A:
+                  <input id="q-act-a" list="dl-activities" placeholder="Select or type activity..." />
+                </label>
+                <label class="stack-field" data-param="activity_b">Activity B:
+                  <input id="q-act-b" list="dl-activities" placeholder="Select or type activity..." />
+                </label>
+                <label class="stack-field" data-param="min_occurrences">Min Occurrences:
+                  <input id="q-min-occ" type="number" min="1" max="100" value="2" />
+                </label>
+                <label class="stack-field" data-param="lifecycle">Lifecycle:
+                  <input id="q-lifecycle" list="dl-lifecycles" value="any" />
+                </label>
+                <label class="stack-field" data-param="dates">Start Date (YYYY-MM-DD):
+                  <input id="q-start-date" placeholder="e.g. 2016-01-01" />
+                </label>
+                <label class="stack-field" data-param="dates">End Date (YYYY-MM-DD):
+                  <input id="q-end-date" placeholder="e.g. 2016-12-31" />
+                </label>
+                <label class="stack-field" data-param="dates">Date Mode:
+                  <select id="q-date-mode">
+                    <option value="events">events</option>
+                    <option value="cases_with_events">cases_with_events</option>
+                    <option value="cases_starting">cases_starting</option>
+                    <option value="cases_contained">cases_contained</option>
+                  </select>
+                </label>
+                <label class="stack-field" data-param="dates">Timezone:
+                  <select id="q-tz-mode">
+                    <option value="original">original</option>
+                    <option value="utc">utc</option>
+                  </select>
+                </label>
+                <label class="stack-field" data-param="dur_op">Threshold Operator:
+                  <select id="q-dur-op">
+                    <option value="none">none (all matched)</option>
+                    <option value="&lt;=">&lt;=</option>
+                    <option value="&lt;">&lt;</option>
+                    <option value="&gt;=">&gt;=</option>
+                    <option value="&gt;">&gt;</option>
+                  </select>
+                </label>
+                <label class="stack-field" data-param="threshold">Threshold (days):
+                  <input id="q-threshold" type="number" step="0.1" value="3" />
+                </label>
+                <label class="stack-field" data-param="pair_mode">Pair Occurrence:
+                  <select id="q-pair-mode">
+                    <option value="first_to_last">first_to_last</option>
+                    <option value="first_to_first">first_to_first</option>
+                    <option value="last_to_last">last_to_last</option>
+                    <option value="last_to_first">last_to_first</option>
+                  </select>
+                </label>
+                <label class="stack-field" data-param="pattern">Pattern Match Mode:
+                  <select id="q-pattern-mode">
+                    <option value="prefix">prefix</option>
+                    <option value="contains">contains</option>
+                    <option value="suffix">suffix</option>
+                    <option value="exact">exact</option>
+                  </select>
+                </label>
+                <label class="stack-field" data-param="pattern">Activity Pattern:
+                  <input id="q-pattern" placeholder="e.g. W_" />
+                </label>
+                <label class="check-field" data-param="pattern">
+                  <input id="q-exclude" type="checkbox" /> Exclude matching events
+                </label>
+                <label class="stack-field" data-param="attribute">Attribute Column:
+                  <select id="q-attr-col"></select>
+                </label>
+                <label class="stack-field" data-param="attribute">Attribute Mode:
+                  <select id="q-attr-mode">
+                    <option value="numeric_range">numeric_range</option>
+                    <option value="equals">equals</option>
+                    <option value="contains">contains</option>
+                  </select>
+                </label>
+                <label class="stack-field" data-param="attribute">Scope:
+                  <select id="q-attr-scope">
+                    <option value="case">case</option>
+                    <option value="event">event</option>
+                  </select>
+                </label>
+                <label class="stack-field" data-param="attribute">Min / Expected Value:
+                  <input id="q-attr-min" placeholder="Value or lower bound" />
+                </label>
+                <label class="stack-field" data-param="attr_max">Max Value (numeric range):
+                  <input id="q-attr-max" placeholder="Upper bound" />
+                </label>
+                <label class="check-field" data-param="case_sens">
+                  <input id="q-case-sens" type="checkbox" /> Case-sensitive match
+                </label>
+                <label class="stack-field" data-param="top_k">Top K Variants:
+                  <input id="q-top-k" type="number" min="1" max="500" value="5" />
+                </label>
+              </div>
+
+              <button id="btn-run-query" class="btn btn-primary pill full-width">Run Query</button>
+            </div>
+
+            <div class="card">
+              <div class="card-title">FBPM Chapter 11 Presets</div>
+              <select id="q-preset" class="stack-select"></select>
+              <div class="btn-row">
+                <button id="btn-run-preset" class="btn btn-secondary pill">Run Selected</button>
+                <button id="btn-run-suite" class="btn btn-secondary pill">Run All 7</button>
+              </div>
+            </div>
+          </aside>
+
+          <div class="stage">
+            <div class="kpi-grid kpi-4">
+              <div class="kpi-card"><span>Matched Cases</span><strong id="q-kpi-matched">-</strong></div>
+              <div class="kpi-card"><span>Total Cases</span><strong id="q-kpi-total">-</strong></div>
+              <div class="kpi-card"><span>Percentage</span><strong id="q-kpi-pct">-</strong></div>
+              <div class="kpi-card"><span>Filtered Events</span><strong id="q-kpi-events">-</strong></div>
+              <div class="kpi-card"><span>Unique Activities</span><strong id="q-kpi-acts">-</strong></div>
+              <div class="kpi-card"><span>Unique Variants</span><strong id="q-kpi-vars">-</strong></div>
+              <div class="kpi-card"><span>Mean Duration (days)</span><strong id="q-kpi-mean">-</strong></div>
+              <div class="kpi-card"><span>Median Duration (days)</span><strong id="q-kpi-median">-</strong></div>
+            </div>
+
+            <div class="card">
+              <div id="q-rule-summary" class="rule-summary">Choose a filter rule on the left (or a preset) and click 'Run Query'.</div>
+              <div class="btn-row" style="margin-top:8px">
+                <button id="btn-q-activate" class="btn btn-primary pill">Use as Active Log</button>
+                <button id="btn-q-add-stack" class="btn btn-secondary pill">Add to Stack</button>
+                <button id="btn-q-export-xes" class="btn btn-secondary pill">Export Sublog (.xes.gz)</button>
+                <button id="btn-q-export-sum" class="btn btn-secondary pill">Export Summary CSV</button>
+                <button id="btn-q-export-cases" class="btn btn-secondary pill">Export Cases CSV</button>
+              </div>
+            </div>
+
+            <div class="card subtabs-card">
+              <div class="subtab-bar">
+                <button class="subtab-btn active" data-qtab="cases">Matched Cases</button>
+                <button class="subtab-btn" data-qtab="evidence">Event Evidence</button>
+                <button class="subtab-btn" data-qtab="suite">Batch Suite Summary</button>
+                <button class="subtab-btn" data-qtab="events">Filtered Event Log</button>
+              </div>
+              <div id="qtab-cases" class="qtab-view active">
+                <div class="table-wrapper" tabindex="0" role="region" aria-label="Matched cases">
+                  <table>
+                    <thead><tr><th>Case ID</th><th>Variant</th><th>Events</th><th>Duration (days)</th><th>Start</th><th>End</th><th></th></tr></thead>
+                    <tbody id="q-cases-body"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div id="qtab-evidence" class="qtab-view">
+                <div class="table-wrapper" tabindex="0" role="region" aria-label="Event evidence">
+                  <table><thead id="q-ev-head"></thead><tbody id="q-ev-body"></tbody></table>
+                </div>
+              </div>
+              <div id="qtab-suite" class="qtab-view">
+                <div class="table-wrapper" tabindex="0" role="region" aria-label="Batch suite summary">
+                  <table>
+                    <thead><tr><th>Analysis</th><th>Matched</th><th>Denominator</th><th>%</th><th>Variants</th><th>Mean (days)</th><th>Rule</th></tr></thead>
+                    <tbody id="q-suite-body"></tbody>
+                  </table>
+                </div>
+              </div>
+              <div id="qtab-events" class="qtab-view">
+                <div class="table-wrapper" tabindex="0" role="region" aria-label="Filtered events preview">
+                  <table><thead id="q-events-head"></thead><tbody id="q-events-body"></tbody></table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 4. CASES -->
+        <section id="tab-cases" class="tab-panel cases-grid">
+          <div class="card pane-card">
+            <div class="card-title">Variants</div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-label="Variants filter">
+              <table>
+                <thead><tr><th>Variant</th><th>Cases</th></tr></thead>
+                <tbody id="c-variants-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="card pane-card">
+            <div class="card-title">Cases</div>
+            <div class="radio-row">
+              <label><input type="radio" name="c-src" value="all" checked /> All Cases</label>
+              <label><input type="radio" name="c-src" value="analysis" /> Latest Analysis</label>
+            </div>
+            <div class="toolbar compact">
+              <input id="c-search" type="search" placeholder="Search Case ID..." />
+              <div class="pager">
+                <button id="c-prev" class="btn btn-secondary btn-sm pill">&lt;</button>
+                <span id="c-hint" class="muted"></span>
+                <button id="c-next" class="btn btn-secondary btn-sm pill">&gt;</button>
+              </div>
+            </div>
+            <div class="table-wrapper" tabindex="0" role="region" aria-label="Cases list">
+              <table>
+                <thead><tr><th>Case ID</th><th>Events</th><th>Days</th></tr></thead>
+                <tbody id="c-list-body"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="stage compact-stage">
+            <div class="card strip-card" id="c-summary">Select a case on the left to inspect its ordered event trace.</div>
+            <div class="card pane-card" style="flex:3">
+              <div class="card-title">Ordered Event Trace</div>
+              <div class="table-wrapper" tabindex="0" role="region" aria-label="Case event trace">
+                <table>
+                  <thead><tr><th>Step</th><th>Timestamp (UTC)</th><th>Activity</th><th>Lifecycle</th><th>Resource</th></tr></thead>
+                  <tbody id="c-trace-body"></tbody>
+                </table>
+              </div>
+            </div>
+            <div class="card pane-card" style="flex:1">
+              <div id="c-ev-title" class="card-title">Analysis Evidence</div>
+              <pre id="c-ev-text" class="meta-text">No active analysis evidence.</pre>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. DISCOVERY -->
+        <section id="tab-discovery" class="tab-panel column-panel">
+          <div class="card controls-card">
+            <div class="controls-row">
+              <label>Algorithm:
+                <select id="d-algo">
+                  <option value="Alpha Miner">Alpha Miner</option>
+                  <option value="Heuristics Miner">Heuristics Miner</option>
+                  <option value="Inductive Miner">Inductive Miner</option>
+                </select>
+              </label>
+              <label><span id="d-param-label">Param (N/A):</span>
+                <input id="d-param-val" type="number" step="0.05" min="0" max="1" value="0.0" style="width:74px" disabled />
+              </label>
+              <label>Log Scope:
+                <select id="d-scope">
+                  <option value="full">Full Event Log</option>
+                  <option value="subset">Case Subset (First N)</option>
+                </select>
+              </label>
+              <input id="d-subset-n" type="number" min="1" value="200" style="width:76px" disabled />
+              <label>Renderer:
+                <select id="d-renderer">
+                  <option value="Auto">Auto</option>
+                  <option value="Graphviz">Graphviz</option>
+                  <option value="Matplotlib">Built-in Layered</option>
+                </select>
+              </label>
+              <label>Layout:
+                <select id="d-layout">
+                  <option value="LR">Left-to-Right (LR)</option>
+                  <option value="TB">Top-to-Bottom (TB)</option>
+                </select>
+              </label>
+              <label>Timeout (s):
+                <input id="d-timeout" type="number" min="5" max="3600" value="20" style="width:68px" />
+              </label>
+            </div>
+            <div class="controls-row" style="margin-top:8px">
+              <button id="btn-d-run" class="btn btn-primary pill">1. Run Discovery</button>
+              <button id="btn-d-eval" class="btn btn-primary pill">2. Evaluate Soundness &amp; Quality</button>
+              <button id="btn-d-compare" class="btn btn-primary pill">Compare All 3 Miners</button>
+              <label class="check-field"><input id="d-fast-eval" type="checkbox" checked /> Fast Eval (cooler)</label>
+              <select id="d-export-select" class="select-pill" style="margin-left:auto">
+                <option value="">Export...</option>
+                <option value="png">Export PNG...</option>
+                <option value="svg">Export SVG...</option>
+                <option value="pnml">Export PNML...</option>
+                <option value="csv">Export Metrics CSV...</option>
+                <option value="json">Export Run Summary JSON...</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="card strip-card" id="d-meta">Load an XES event log, pick Alpha / Heuristics / Inductive Miner, and click '1. Run Discovery'.</div>
+
+          <div class="discovery-split">
+            <div class="discovery-metrics">
+              <div class="card">
+                <div class="card-title">Soundness (pm4py.check_soundness)</div>
+                <strong id="d-soundness" class="soundness-badge">-</strong>
+              </div>
+              <div class="card">
+                <div class="card-title">Four Model Quality Dimensions</div>
+                <div class="metric-row"><span>Fitness:</span><strong id="d-fitness">-</strong></div>
+                <div class="metric-row"><span>Precision:</span><strong id="d-precision">-</strong></div>
+                <div class="metric-row"><span>Generalization:</span><strong id="d-gen">-</strong></div>
+                <div class="metric-row"><span>Simplicity:</span><strong id="d-simp">-</strong></div>
+              </div>
+              <div class="card pane-card" style="flex:1">
+                <div class="card-title">Diagnostics &amp; Evaluation Notes</div>
+                <pre id="d-diag" class="meta-text">-</pre>
+              </div>
+            </div>
+
+            <div class="card subtabs-card">
+              <div class="subtab-bar">
+                <button class="subtab-btn active" data-dtab="net">Petri Net Visualization</button>
+                <button class="subtab-btn" data-dtab="compare">Miner Comparison Table</button>
+              </div>
+              <div id="dtab-net" class="dtab-view active">
+                <div class="viewer-toolbar">
+                  <button id="d-zoom-in" class="btn btn-secondary btn-sm pill">Zoom In (+)</button>
+                  <button id="d-zoom-out" class="btn btn-secondary btn-sm pill">Zoom Out (-)</button>
+                  <button id="d-zoom-fit" class="btn btn-secondary btn-sm pill">Fit to Window</button>
+                  <button id="d-zoom-100" class="btn btn-secondary btn-sm pill">100%</button>
+                  <span class="muted">Zoom: <strong id="d-zoom-label">100%</strong></span>
+                  <span class="muted viewer-tip">Vector SVG • Scroll / Pinch to zoom • Drag to pan</span>
+                </div>
+                <div id="d-viewport" class="svg-viewport">
+                  <div id="d-stage" class="svg-stage"></div>
+                </div>
+              </div>
+              <div id="dtab-compare" class="dtab-view">
+                <div class="table-wrapper" tabindex="0" role="region" aria-label="Miner comparison">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Algorithm</th><th>Time (s)</th><th>Places</th><th>Visible</th><th>Silent</th><th>Arcs</th>
+                        <th>Soundness</th><th>Fitness</th><th>Precision</th><th>Generalization</th><th>Simplicity</th>
+                      </tr>
+                    </thead>
+                    <tbody id="d-compare-body"></tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <!-- Bottom Status Bar -->
+      <footer class="status-bar">
+        <span id="status-text">Connecting to Pebble Python/PM4Py engine...</span>
+        <span id="elapsed-text" class="muted"></span>
+        <button id="btn-cancel" class="btn btn-secondary btn-sm pill" disabled>Cancel</button>
+        <div id="busy-bar" class="busy-bar hidden" aria-hidden="true"></div>
+      </footer>
+    </div>
+
+    <datalist id="dl-activities"></datalist>
+    <datalist id="dl-lifecycles"></datalist>
+
+    <!-- Modals with declarative light-dismiss + Safari/WKWebView JS fallback -->
+    <dialog id="dlg-stack" closedby="any" aria-labelledby="dlg-stack-title">
+      <div class="dialog-box">
+        <div class="dialog-head">
+          <h2 id="dlg-stack-title">Active Filter Stack</h2>
+          <button class="btn btn-secondary btn-sm pill" data-close-dialog="dlg-stack">Close</button>
+        </div>
+        <p class="muted">Applied sequentially from top to bottom onto the original imported event log.</p>
+        <div id="stack-list" class="stack-list"></div>
+        <div class="btn-row">
+          <button id="btn-stack-up" class="btn btn-secondary btn-sm pill">Move Up</button>
+          <button id="btn-stack-down" class="btn btn-secondary btn-sm pill">Move Down</button>
+          <button id="btn-stack-del" class="btn btn-secondary btn-sm pill">Remove</button>
+          <button id="btn-stack-clear" class="btn btn-secondary btn-sm pill">Clear All</button>
+          <button id="btn-stack-load" class="btn btn-secondary btn-sm pill" style="margin-left:auto">Load JSON...</button>
+          <button id="btn-stack-save" class="btn btn-primary btn-sm pill">Save JSON...</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="dlg-mapping" closedby="any" aria-labelledby="dlg-mapping-title">
+      <div class="dialog-box">
+        <div class="dialog-head">
+          <h2 id="dlg-mapping-title">Map Event Log Columns</h2>
+          <button class="btn btn-secondary btn-sm pill" data-close-dialog="dlg-mapping">Close</button>
+        </div>
+        <div class="map-form-grid">
+          <label class="stack-field">Case ID (required): <select id="map-col-case"></select></label>
+          <label class="stack-field">Activity (required): <select id="map-col-act"></select></label>
+          <label class="stack-field">Timestamp (required): <select id="map-col-ts"></select></label>
+          <label class="stack-field">Lifecycle (optional): <select id="map-col-lc"></select></label>
+          <label class="stack-field">Resource (optional): <select id="map-col-res"></select></label>
+        </div>
+        <div class="btn-row" style="justify-content:flex-end; margin-top:12px">
+          <button class="btn btn-secondary pill" data-close-dialog="dlg-mapping">Cancel</button>
+          <button id="btn-apply-mapping" class="btn btn-primary pill">Apply Mapping</button>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="dlg-help" closedby="any" aria-labelledby="dlg-help-title">
+      <div class="dialog-box wide-dialog">
+        <div class="dialog-head">
+          <h2 id="dlg-help-title">Pebble Help &amp; User Guide</h2>
+          <button class="btn btn-secondary btn-sm pill" data-close-dialog="dlg-help">Close</button>
+        </div>
+        <div class="help-content">
+          <h3>1. Import &amp; Column Mapping</h3>
+          <p>Click <strong>Import XES...</strong> to open any <code>.xes</code> or <code>.xes.gz</code> file. Use <strong>Column Map...</strong> if your log uses non-standard columns (e.g. mapping <code>org:group</code> as Resource on Sepsis).</p>
+          <h3>2. Overview &amp; Statistics</h3>
+          <p>Inspect Global KPIs, Activity Frequencies, Resources, Case Durations, Ranked Variants, Detected Attributes, and Attribute Value Distributions.</p>
+          <h3>3. Process Map (DFG)</h3>
+          <p>Interactive vector SVG Directly-Follows Graph with Frequency and Performance overlays, plus Activities % and Paths % sliders. Scroll/pinch to zoom cleanly at 60fps.</p>
+          <h3>4. Filter &amp; Query + Filter Stack</h3>
+          <p>Run 14 polymorphic filter rules or FBPM Ch. 11 presets. Click <strong>Use as Active Log</strong> or <strong>Add to Stack</strong> to chain rules and save/load pipelines as JSON.</p>
+          <h3>5. Cases &amp; Discovery</h3>
+          <p>Drill down by Variant into individual ordered traces in <strong>Cases</strong>, then discover and evaluate Alpha, Heuristics, and Inductive Petri nets in <strong>Discovery</strong> with PNG/SVG/PNML/CSV/JSON exports.</p>
+        </div>
+      </div>
+    </dialog>
+
+    <dialog id="dlg-about" closedby="any" aria-labelledby="dlg-about-title">
+      <div class="dialog-box">
+        <div class="dialog-head">
+          <h2 id="dlg-about-title">About Pebble</h2>
+          <button class="btn btn-secondary btn-sm pill" data-close-dialog="dlg-about">Close</button>
+        </div>
+        <pre id="about-content" class="meta-text">Loading environment info...</pre>
+      </div>
+    </dialog>
+
+    <script src="themes.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>

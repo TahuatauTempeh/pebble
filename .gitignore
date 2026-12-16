@@ -26,3 +26,8 @@ build/
 dist/
 *.spec
 release_artifacts/
+
+# Tauri / Node build artifacts
+tauri-app/node_modules/
+tauri-app/src-tauri/target/
+tauri-app/src-tauri/binaries/
