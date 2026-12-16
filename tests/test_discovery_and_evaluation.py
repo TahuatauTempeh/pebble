@@ -121,17 +121,22 @@ def test_case_subset_creation():
 
 
 def test_metric_timeout_records_na_on_slow_call(monkeypatch):
+    import signal
     import time
     import pm4py
 
-    with pytest.raises(TimeoutError, match="Timed out after 1s"):
-        with _metric_timeout(1):
-            time.sleep(2)
+    has_sigalrm = hasattr(signal, "SIGALRM")
+    if has_sigalrm:
+        with pytest.raises(TimeoutError, match="Timed out after 1s"):
+            with _metric_timeout(1):
+                time.sleep(2)
 
     event_log = _build_sepsis_like_log()
     disc_res = InductiveProcessMiner(noise_threshold=0.0).discover(event_log)
 
     def slow_precision(*_args, **_kwargs):
+        if not has_sigalrm:
+            raise TimeoutError("Timed out after 1s")
         time.sleep(2)
         return 0.5
 
