@@ -2,6 +2,7 @@
 # coordinates Disco-inspired workspace views, xes loading, live themes, and background tasks
 
 import os
+import sys
 import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -393,8 +394,11 @@ class ProcessMiningApp:
 
     def _refresh_brand_logo(self, palette):
         """load assets/pebble_logo.png, tint it to HEADER_TEXT, and display it in the header."""
-        project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        logo_path = os.path.join(project_root, "assets", "pebble_logo.png")
+        source_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        bundle_root = getattr(sys, "_MEIPASS", source_root)
+        logo_path = os.path.join(bundle_root, "assets", "pebble_logo.png")
+        if not os.path.exists(logo_path):
+            logo_path = os.path.join(source_root, "assets", "pebble_logo.png")
         if not os.path.exists(logo_path):
             self._brand_logo_photo = None
             self._brand_label.configure(image="", compound="none")

@@ -1,0 +1,112 @@
+name: Build & Release Standalone Pebble Apps
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.platform }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: macOS-arm64
+          - os: windows-latest
+            platform: Windows-x64
+          - os: ubuntu-latest
+            platform: Linux-x64
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Linux Tkinter system package
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk
+
+      - name: Install Python dependencies and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Run test suite
+        run: |
+          python -m pytest -q
+
+      - name: Build standalone app (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          pyinstaller --noconfirm --windowed --onedir \
+            --name "Pebble" \
+            --add-data "assets:assets" \
+            --hidden-import PIL._tkinter_finder \
+            --collect-all pm4py \
+            main.py
+          mkdir -p release_artifacts
+          ditto -c -k --sequesterRsrc --keepParent dist/Pebble.app release_artifacts/Pebble-macOS-arm64.zip
+
+      - name: Build standalone app (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          pyinstaller --noconfirm --windowed --onefile `
+            --name "Pebble" `
+            --add-data "assets;assets" `
+            --hidden-import PIL._tkinter_finder `
+            --collect-all pm4py `
+            main.py
+          New-Item -ItemType Directory -Force -Path release_artifacts | Out-Null
+          Copy-Item dist/Pebble.exe release_artifacts/Pebble-Windows-x64.exe
+
+      - name: Build standalone app (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          pyinstaller --noconfirm --windowed --onefile \
+            --name "Pebble" \
+            --add-data "assets:assets" \
+            --hidden-import PIL._tkinter_finder \
+            --collect-all pm4py \
+            main.py
+          mkdir -p release_artifacts
+          tar -czf release_artifacts/Pebble-Linux-x64.tar.gz -C dist Pebble
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: pebble-${{ matrix.platform }}
+          path: release_artifacts/*
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Download all platform builds
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: artifacts/*

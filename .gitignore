@@ -20,3 +20,9 @@ Thumbs.db
 *.xes
 *.xes.gz
 *.gz
+
+# PyInstaller build artifacts
+build/
+dist/
+*.spec
+release_artifacts/
