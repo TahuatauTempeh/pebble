@@ -48,6 +48,25 @@ def sanitize_json(value):
     """recursively convert numpy/pandas scalars and NaNs into valid JSON values."""
     if value is None or isinstance(value, (bool, str, int)):
         return value
+    if isinstance(value, float):
+        return None if (math.isnan(value) or math.isinf(value)) else value
+    if isinstance(value, (np.integer,)):
+        return int(value)
+    if isinstance(value, (np.floating,)):
+        as_float = float(value)
+        return None if (math.isnan(as_float) or math.isinf(as_float)) else as_float
+    if isinstance(value, (pd.Timestamp,)):
+        return str(value)
+    if isinstance(value, dict):
+        return {str(k): sanitize_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [sanitize_json(item) for item in value]
+    try:
+        if pd.isna(value):
+            return None
+    except Exception:
+        pass
+    return str(value)
 
 
 def _parse_semver(version_str):
@@ -96,25 +115,6 @@ def _pick_os_download_url(assets, fallback_url):
                 return url
 
     return fallback_url
-    if isinstance(value, float):
-        return None if (math.isnan(value) or math.isinf(value)) else value
-    if isinstance(value, (np.integer,)):
-        return int(value)
-    if isinstance(value, (np.floating,)):
-        as_float = float(value)
-        return None if (math.isnan(as_float) or math.isinf(as_float)) else as_float
-    if isinstance(value, (pd.Timestamp,)):
-        return str(value)
-    if isinstance(value, dict):
-        return {str(k): sanitize_json(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [sanitize_json(item) for item in value]
-    try:
-        if pd.isna(value):
-            return None
-    except Exception:
-        pass
-    return str(value)
 
 
 def dataframe_to_records(df, columns=None, limit=None):
