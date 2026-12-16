@@ -76,6 +76,7 @@
     timerHandle: null,
     taskStart: 0,
     activeAbortController: null,
+    updateInfo: null,
   };
 
   function $(id) {
@@ -812,12 +813,45 @@
       try {
         const data = await apiRequest("GET", "/api/about");
         const e = data.environment;
+        const ver = data.app_version || "0.1.1";
         $("about-content").textContent =
-          `Pebble — Tauri v2 + Python/PM4Py Workbench\n` +
+          `Pebble v${ver} — Tauri v2 + Python/PM4Py Workbench\n` +
           `Python: ${e.python_version} | PM4Py: ${e.pm4py_version} | Pandas: ${e.pandas_version}\n` +
           `Platform: ${e.platform}`;
       } catch (_) {}
       $("dlg-about").showModal();
+    });
+
+    $("btn-update").addEventListener("click", () => {
+      const info = state.updateInfo;
+      if (!info) return;
+      $("update-summary").textContent =
+        `Version ${info.latest_version} is available (you have ${info.current_version}).`;
+      $("update-notes").textContent =
+        info.release_notes || "Open the download or release page for details.";
+      $("dlg-update").showModal();
+    });
+
+    $("btn-update-download").addEventListener("click", async () => {
+      const info = state.updateInfo;
+      if (!info) return;
+      const url = info.download_url || info.release_url;
+      if (!url) return;
+      try {
+        await window.__TAURI__.core.invoke("open_external_url", { url });
+      } catch (err) {
+        setStatus(`Could not open browser: ${err.message || err}`);
+      }
+    });
+
+    $("btn-update-release").addEventListener("click", async () => {
+      const info = state.updateInfo;
+      if (!info || !info.release_url) return;
+      try {
+        await window.__TAURI__.core.invoke("open_external_url", { url: info.release_url });
+      } catch (err) {
+        setStatus(`Could not open browser: ${err.message || err}`);
+      }
     });
 
     // Overview pagination & filters
@@ -1246,6 +1280,19 @@
     });
   }
 
+  async function checkForUpdates() {
+    try {
+      const data = await apiRequest("GET", "/api/update-check");
+      if (data && data.update_available && data.latest_version) {
+        state.updateInfo = data;
+        $("btn-update").textContent = `Update v${data.latest_version}`;
+        $("btn-update").classList.remove("hidden");
+      }
+    } catch (_) {
+      // Fail silently when offline or rate-limited.
+    }
+  }
+
   async function initApp() {
     bindAllUi();
     $("btn-import").disabled = true;
@@ -1264,6 +1311,7 @@
         .join("");
 
       setStatus("Ready. Import an XES or XES.GZ event log to start.");
+      checkForUpdates();
     } catch (err) {
       setStatus(`Backend connection error: ${err.message || err}`);
     } finally {

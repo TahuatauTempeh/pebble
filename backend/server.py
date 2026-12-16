@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 from urllib.parse import parse_qs, unquote, urlparse
+import urllib.request
 
 os.environ["PM4PY_SHOW_PROGRESS_BAR"] = "False"
 
@@ -47,6 +48,54 @@ def sanitize_json(value):
     """recursively convert numpy/pandas scalars and NaNs into valid JSON values."""
     if value is None or isinstance(value, (bool, str, int)):
         return value
+
+
+def _parse_semver(version_str):
+    """parse 'v1.2.3-beta' into a comparable (1, 2, 3) tuple."""
+    cleaned = str(version_str or "").strip().lstrip("vV")
+    cleaned = cleaned.split("-", 1)[0].split("+", 1)[0]
+    parts = []
+    for seg in cleaned.split("."):
+        digits = "".join(ch for ch in seg if ch.isdigit())
+        if digits:
+            parts.append(int(digits))
+        else:
+            parts.append(0)
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts[:3])
+
+
+def _pick_os_download_url(assets, fallback_url):
+    """choose the best direct release asset URL for the current OS."""
+    if not isinstance(assets, list):
+        return fallback_url
+
+    candidates = []
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        name = str(asset.get("name") or "")
+        url = str(asset.get("browser_download_url") or "")
+        if name and url:
+            candidates.append((name.lower(), url))
+
+    if sys.platform == "darwin":
+        for ext in (".zip", ".dmg"):
+            for lname, url in candidates:
+                if "macos" in lname and lname.endswith(ext):
+                    return url
+    elif sys.platform.startswith("win"):
+        for ext in (".zip", ".exe", ".msi"):
+            for lname, url in candidates:
+                if "windows" in lname and lname.endswith(ext):
+                    return url
+    else:
+        for lname, url in candidates:
+            if lname.endswith(".appimage"):
+                return url
+
+    return fallback_url
     if isinstance(value, float):
         return None if (math.isnan(value) or math.isinf(value)) else value
     if isinstance(value, (np.integer,)):
@@ -110,10 +159,53 @@ class PebbleService:
         return {"cancelled": True}
 
     def get_about_info(self):
+        current_version = os.environ.get("PEBBLE_APP_VERSION", "0.1.1").strip() or "0.1.1"
         return {
+            "app_version": current_version,
             "environment": self._overview_calc.get_environment_info(),
             "state": self.get_state(),
         }
+
+    def check_for_updates(self):
+        """check GitHub latest release without failing on offline environments."""
+        current_version = os.environ.get("PEBBLE_APP_VERSION", "0.1.1").strip() or "0.1.1"
+        fallback_release_url = "https://github.com/TahuatauTempeh/pebble/releases"
+        api_url = "https://api.github.com/repos/TahuatauTempeh/pebble/releases/latest"
+        req = urllib.request.Request(
+            api_url,
+            headers={
+                "User-Agent": "Pebble-App",
+                "Accept": "application/vnd.github+json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=4) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            latest_tag = str(payload.get("tag_name") or "").strip()
+            latest_version = latest_tag.lstrip("vV")
+            html_url = str(payload.get("html_url") or fallback_release_url)
+            download_url = _pick_os_download_url(payload.get("assets") or [], html_url)
+            body = str(payload.get("body") or "").strip()
+            if len(body) > 2000:
+                body = body[:2000] + "\n..."
+            update_available = bool(latest_version) and (
+                _parse_semver(latest_tag) > _parse_semver(current_version)
+            )
+            return {
+                "current_version": current_version,
+                "latest_version": latest_version,
+                "latest_tag": latest_tag,
+                "update_available": update_available,
+                "release_url": html_url,
+                "download_url": download_url,
+                "release_notes": body,
+            }
+        except Exception as exc:
+            return {
+                "current_version": current_version,
+                "update_available": False,
+                "error": str(exc),
+            }
 
     def get_state(self):
         with self._lock:
@@ -882,6 +974,8 @@ def make_handler_class(service, auth_token):
             try:
                 if path == "/api/about":
                     self._send_json(200, service.get_about_info())
+                elif path == "/api/update-check":
+                    self._send_json(200, service.check_for_updates())
                 elif path == "/api/state":
                     self._send_json(200, service.get_state())
                 elif path == "/api/overview/summary":

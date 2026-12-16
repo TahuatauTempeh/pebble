@@ -27,6 +27,7 @@
         </nav>
 
         <div class="header-right">
+          <button id="btn-update" class="btn btn-primary pill hidden" title="A newer version of Pebble is available">Update available</button>
           <select id="theme-select" class="select-pill" aria-label="Color theme"></select>
           <button id="btn-hints" class="btn btn-secondary pill icon-pill" title="Page hints">?</button>
           <button id="btn-help" class="btn btn-secondary pill">Help</button>
@@ -698,6 +699,21 @@
           <button class="btn btn-secondary btn-sm pill" data-close-dialog="dlg-about">Close</button>
         </div>
         <pre id="about-content" class="meta-text">Loading environment info...</pre>
+      </div>
+    </dialog>
+
+    <dialog id="dlg-update" closedby="any" aria-labelledby="dlg-update-title">
+      <div class="dialog-box">
+        <div class="dialog-head">
+          <h2 id="dlg-update-title">Update Available</h2>
+          <button class="btn btn-secondary btn-sm pill" data-close-dialog="dlg-update">Close</button>
+        </div>
+        <p id="update-summary" class="muted"></p>
+        <pre id="update-notes" class="meta-text" style="max-height:220px; overflow:auto;"></pre>
+        <div class="btn-row" style="justify-content:flex-end; margin-top:12px">
+          <button id="btn-update-release" class="btn btn-secondary pill">View Release Page</button>
+          <button id="btn-update-download" class="btn btn-primary pill">Download for This OS</button>
+        </div>
       </div>
     </dialog>
 

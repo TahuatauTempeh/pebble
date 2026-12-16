@@ -117,6 +117,19 @@ jobs:
           New-Item -ItemType Directory -Force -Path tauri-app/src-tauri/binaries | Out-Null
           Copy-Item -Recurse -Force dist/pebble-backend tauri-app/src-tauri/binaries/pebble-backend
 
+      - name: Sync Tauri version from git tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          python -c '
+          import json, os, pathlib
+          ver = os.environ["GITHUB_REF_NAME"].lstrip("v").strip()
+          p = pathlib.Path("tauri-app/src-tauri/tauri.conf.json")
+          cfg = json.loads(p.read_text(encoding="utf-8"))
+          cfg["version"] = ver
+          p.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+          print("Synced tauri.conf.json version to", ver)
+          '
+
       - name: Install Tauri npm packages
         working-directory: tauri-app
         run: npm install
@@ -144,6 +157,8 @@ jobs:
 
       - name: Build and package Linux portable AppImage
         if: runner.os == 'Linux'
+        env:
+          NO_STRIP: true
         run: |
           (cd tauri-app && npx tauri build --config src-tauri/tauri.release.conf.json --bundles appimage)
           mkdir -p release_artifacts

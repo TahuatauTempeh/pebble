@@ -46,6 +46,26 @@ async fn get_backend_config(state: tauri::State<'_, BackendState>) -> Result<Bac
     .map_err(|err| format!("Failed awaiting backend readiness: {err}"))?
 }
 
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://github.com/TahuatauTempeh/pebble/") {
+        return Err("Refusing to open untrusted external URL".to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    let spawn_result = Command::new("open").arg(&url).spawn();
+
+    #[cfg(target_os = "windows")]
+    let spawn_result = Command::new("cmd").args(["/C", "start", "", &url]).spawn();
+
+    #[cfg(target_os = "linux")]
+    let spawn_result = Command::new("xdg-open").arg(&url).spawn();
+
+    spawn_result
+        .map(|_| ())
+        .map_err(|err| format!("Failed to open browser: {err}"))
+}
+
 fn find_project_root() -> Result<PathBuf, String> {
     if let Ok(explicit) = std::env::var("PEBBLE_ROOT") {
         let candidate = PathBuf::from(explicit);
@@ -144,6 +164,7 @@ fn find_bundled_sidecar(resource_dir: Option<&Path>) -> Option<PathBuf> {
 
 fn spawn_python_backend(
     resource_dir: Option<&Path>,
+    app_version: &str,
     child_slot: &Arc<Mutex<Option<Child>>>,
 ) -> Result<BackendConfig, String> {
     let mut cmd = if let Some(sidecar_bin) = find_bundled_sidecar(resource_dir) {
@@ -166,6 +187,7 @@ fn spawn_python_backend(
 
     cmd.env("PYTHONUNBUFFERED", "1")
         .env("PM4PY_SHOW_PROGRESS_BAR", "False")
+        .env("PEBBLE_APP_VERSION", app_version)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -228,11 +250,13 @@ pub fn run() {
         })
         .setup(move |app| {
             let resource_dir = app.path().resource_dir().ok();
+            let app_version = app.package_info().version.to_string();
             let status_clone = Arc::clone(&status_for_setup);
             let child_clone = Arc::clone(&child_for_setup);
 
             std::thread::spawn(move || {
-                let result = spawn_python_backend(resource_dir.as_deref(), &child_clone);
+                let result =
+                    spawn_python_backend(resource_dir.as_deref(), &app_version, &child_clone);
                 let (lock, cvar) = &*status_clone;
                 if let Ok(mut guard) = lock.lock() {
                     *guard = match result {
@@ -245,7 +269,7 @@ pub fn run() {
 
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![get_backend_config])
+        .invoke_handler(tauri::generate_handler![get_backend_config, open_external_url])
         .build(tauri::generate_context!())
         .expect("error while building Pebble Tauri application");
 
