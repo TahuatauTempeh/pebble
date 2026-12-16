@@ -42,6 +42,10 @@ class BasePanel(ttk.Frame, ABC):
     def reset_view(self):
         """reset filters and displayed results without unloading the dataset."""
 
+    def get_callout_hints(self):
+        """return context-aware (widget, title, description, preferred_side) hints."""
+        return []
+
     def apply_theme(self, palette=None):
         """update dynamic widget tags and non-ttk surfaces when the theme changes."""
         active_palette = palette or AppTheme.get_palette()

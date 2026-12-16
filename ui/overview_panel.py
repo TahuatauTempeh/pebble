@@ -68,20 +68,20 @@ class OverviewPanel(BasePanel):
         self.rowconfigure(0, weight=1)
 
         # left sidebar: Disco-style section selector
-        sidebar = ttk.Frame(self, style="Sidebar.TFrame", padding=(12, 14), width=220)
-        sidebar.grid(row=0, column=0, sticky="ns")
-        sidebar.grid_propagate(False)
-        sidebar.columnconfigure(0, weight=1)
+        self._sidebar_frame = ttk.Frame(self, style="Sidebar.TFrame", padding=(12, 14), width=220)
+        self._sidebar_frame.grid(row=0, column=0, sticky="ns")
+        self._sidebar_frame.grid_propagate(False)
+        self._sidebar_frame.columnconfigure(0, weight=1)
 
         ttk.Label(
-            sidebar,
+            self._sidebar_frame,
             text="STATISTICS VIEWS",
             style="SidebarTitle.TLabel",
         ).grid(row=0, column=0, sticky="w", padx=4, pady=(0, 10))
 
         for idx, (view_key, label, _subtitle) in enumerate(self._SIDEBAR_VIEWS, start=1):
             btn = ttk.Button(
-                sidebar,
+                self._sidebar_frame,
                 text=label,
                 style="SidebarItem.TButton",
                 command=lambda k=view_key: self.select_view(k),
@@ -121,10 +121,10 @@ class OverviewPanel(BasePanel):
         overview_view.grid(row=0, column=0, sticky="nsew")
         overview_view.columnconfigure(0, weight=1)
 
-        kpi_grid = ttk.Frame(overview_view)
-        kpi_grid.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+        self._kpi_grid = ttk.Frame(overview_view)
+        self._kpi_grid.grid(row=0, column=0, sticky="ew", pady=(0, 14))
         for col_idx in range(3):
-            kpi_grid.columnconfigure(col_idx, weight=1)
+            self._kpi_grid.columnconfigure(col_idx, weight=1)
 
         cards = [
             ("Total Cases", self._total_cases_var),
@@ -137,7 +137,7 @@ class OverviewPanel(BasePanel):
         for idx, (title, variable) in enumerate(cards):
             row_pos = idx // 3
             col_pos = idx % 3
-            card = self.create_kpi_card(kpi_grid, title, variable)
+            card = self.create_kpi_card(self._kpi_grid, title, variable)
             card.grid(
                 row=row_pos,
                 column=col_pos,
@@ -146,15 +146,15 @@ class OverviewPanel(BasePanel):
                 pady=(0 if row_pos == 0 else 10, 0),
             )
 
-        meta_frame = ttk.Labelframe(
+        self._meta_frame = ttk.Labelframe(
             overview_view,
             text="Dataset Status, Longest / Shortest Cases & Attribute Mapping",
             style="Card.TLabelframe",
             padding=(14, 12),
         )
-        meta_frame.grid(row=1, column=0, sticky="ew")
+        self._meta_frame.grid(row=1, column=0, sticky="ew")
         ttk.Label(
-            meta_frame,
+            self._meta_frame,
             textvariable=self._meta_info_var,
             style="CardText.TLabel",
             justify="left",
@@ -185,9 +185,9 @@ class OverviewPanel(BasePanel):
         search_bar = ttk.Frame(case_view, padding=(0, 0, 0, 8))
         search_bar.grid(row=0, column=0, sticky="ew")
         ttk.Label(search_bar, text="Search Case ID:").pack(side="left", padx=(0, 6))
-        search_entry = ttk.Entry(search_bar, textvariable=self._case_search_var, width=24)
-        search_entry.pack(side="left", padx=(0, 6))
-        search_entry.bind("<Return>", lambda _event: self._apply_case_search())
+        self._case_search_entry = ttk.Entry(search_bar, textvariable=self._case_search_var, width=24)
+        self._case_search_entry.pack(side="left", padx=(0, 6))
+        self._case_search_entry.bind("<Return>", lambda _event: self._apply_case_search())
         ttk.Button(
             search_bar,
             text="Filter",
@@ -196,22 +196,23 @@ class OverviewPanel(BasePanel):
         ).pack(side="left", padx=(0, 12))
 
         ttk.Label(search_bar, text="Sort:").pack(side="left", padx=(0, 6))
-        sort_combo = ttk.Combobox(
+        self._sort_combo = ttk.Combobox(
             search_bar,
             textvariable=self._case_sort_var,
             values=["Original Order", "Longest First", "Shortest First"],
             state="readonly",
             width=15,
         )
-        sort_combo.pack(side="left", padx=(0, 10))
-        sort_combo.bind("<<ComboboxSelected>>", lambda _event: self._apply_case_search())
+        self._sort_combo.pack(side="left", padx=(0, 10))
+        self._sort_combo.bind("<<ComboboxSelected>>", lambda _event: self._apply_case_search())
 
-        ttk.Button(
+        self._inspect_case_btn = ttk.Button(
             search_bar,
             text="Inspect Case",
             style="AppPrimary.TButton",
             command=self._inspect_selected_case,
-        ).pack(side="left", padx=(0, 10))
+        )
+        self._inspect_case_btn.pack(side="left", padx=(0, 10))
 
         ttk.Button(
             search_bar,
@@ -312,6 +313,64 @@ class OverviewPanel(BasePanel):
         active_palette = palette or AppTheme.get_palette()
         self._sidebar_divider.configure(bg=active_palette["BORDER"])
         self._refresh_sidebar_styles()
+
+    def get_callout_hints(self):
+        hints = [
+            (
+                self._sidebar_buttons.get("overview", self._sidebar_frame),
+                "Statistics Views",
+                "Switch between Global KPIs, Activities, Case Durations, Variants & Attributes.",
+                "right",
+            )
+        ]
+        if self._active_view_key == "overview":
+            hints.append((
+                self._kpi_grid,
+                "Summary Metrics",
+                "High-level counts and cycle time statistics across the active log.",
+                "bottom",
+            ))
+            hints.append((
+                self._meta_frame,
+                "Log Extremes & Mapping",
+                "Shows time span, shortest/longest cases, and detected XES columns.",
+                "bottom",
+            ))
+        elif self._active_view_key == "durations":
+            hints.append((
+                self._sort_combo,
+                "Search & Sort Cases",
+                "Filter by Case ID or sort Longest/Shortest first, then inspect any trace.",
+                "bottom",
+            ))
+            hints.append((
+                self._inspect_case_btn,
+                "Inspect Case",
+                "Opens the selected case in the Case Explorer view.",
+                "bottom",
+            ))
+        elif self._active_view_key == "activities":
+            hints.append((
+                self._activity_tree,
+                "Activity Frequencies",
+                "Event volume, share %, and case coverage for each distinct activity.",
+                "top",
+            ))
+        elif self._active_view_key == "variants":
+            hints.append((
+                self._variant_tree,
+                "Case Variants",
+                "Unique activity sequences ordered from most common to rarest.",
+                "top",
+            ))
+        elif self._active_view_key == "attributes":
+            hints.append((
+                self._attr_tree,
+                "Detected Attributes",
+                "Every XES column found in the log with completeness and unique counts.",
+                "top",
+            ))
+        return hints
 
     def on_log_loaded(self, event_log):
         self._event_log = event_log

@@ -110,9 +110,13 @@ def run_evaluation_job(
     discovery_result,
     timeout_seconds=45,
     skip_precision_if_unsound=False,
+    eval_max_cases=None,
 ):
     """evaluate soundness and all 4 quality dimensions in a child process."""
     evaluator = PetriNetEvaluator()
+    if eval_max_cases is None and skip_precision_if_unsound:
+        eval_max_cases = 1000
+
     soundness = evaluator.check_soundness(
         discovery_result,
         status_callback=status_callback,
@@ -127,6 +131,7 @@ def run_evaluation_job(
         status_callback=status_callback,
         timeout_seconds=timeout_seconds,
         skip_precision_if_unsound=skip_precision_if_unsound,
+        eval_max_cases=eval_max_cases,
     )
     return soundness, metrics
 
@@ -144,6 +149,7 @@ def run_compare_all_job(
     rankdir,
     timeout_seconds=45,
     skip_precision_if_unsound=False,
+    eval_max_cases=None,
 ):
     """discover and evaluate Alpha, Heuristics, and Inductive miners in a child process."""
     evaluator = PetriNetEvaluator()
@@ -153,9 +159,30 @@ def run_compare_all_job(
         InductiveProcessMiner(noise_threshold=float(noise_threshold)),
     ]
 
-    status_callback("Preparing compact EventLog once for all 3 miners...")
+    if eval_max_cases is None and skip_precision_if_unsound:
+        eval_max_cases = 1000
+
+    eval_sample_note = None
+    target_eval_df = slim_df
+    if eval_max_cases is not None and int(eval_max_cases) > 0:
+        target_eval_df, sampled_cnt, total_cnt = evaluator.sample_slim_df_for_eval(
+            slim_df, case_col, max_cases=int(eval_max_cases)
+        )
+        if sampled_cnt < total_cnt:
+            eval_sample_note = (
+                f"Fast Eval evaluated fitness/precision/generalization on "
+                f"{sampled_cnt:,} evenly spaced cases (out of {total_cnt:,})."
+            )
+            status_callback(
+                f"Preparing compact EventLog (Fast Eval sample: {sampled_cnt:,} / {total_cnt:,} cases)..."
+            )
+        else:
+            status_callback("Preparing compact EventLog once for all 3 miners...")
+    else:
+        status_callback("Preparing compact EventLog once for all 3 miners...")
+
     pm4py_event_log = evaluator.prepare_pm4py_event_log(
-        slim_df=slim_df,
+        slim_df=target_eval_df,
         case_column=case_col,
         activity_column=activity_col,
         timestamp_column=timestamp_col,
@@ -183,7 +210,7 @@ def run_compare_all_job(
         )
 
         metrics = evaluator.evaluate_quality_on_slim_df(
-            slim_df=slim_df,
+            slim_df=target_eval_df,
             case_column=case_col,
             activity_column=activity_col,
             timestamp_column=timestamp_col,
@@ -193,6 +220,10 @@ def run_compare_all_job(
             timeout_seconds=timeout_seconds,
             skip_precision_if_unsound=skip_precision_if_unsound,
         )
+        if eval_sample_note:
+            details = metrics.get_fitness_details()
+            details["eval_sample_note"] = eval_sample_note
+            metrics._fitness_details = details
         comparison_entries.append((discovery_result, soundness, metrics))
         gc.collect()
 

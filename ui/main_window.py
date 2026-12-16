@@ -12,9 +12,12 @@ from core.log_loader import EventLogLoader
 from core.log_overview import LogOverviewCalculator
 from ui.case_explorer_panel import CaseExplorerPanel
 from ui.discovery_panel import DiscoveryPanel
+from ui.help_dialog import HelpDialog
 from ui.overview_panel import OverviewPanel
 from ui.query_panel import QueryPanel
+from ui.segmented_nav import SegmentedPillNav
 from ui.theme import AppTheme
+from ui.tour_overlay import CoachMarkOverlay
 from ui.worker import BackgroundTaskRunner, ProcessTaskRunner
 
 
@@ -41,13 +44,15 @@ class ProcessMiningApp:
         self._original_log = None
         self._active_log = None
         self._panels = []
-        self._nav_buttons = []
+        self._segmented_nav = None
         self._active_panel_index = 0
         self._dirty_panels = set()
         self._elapsed_job = None
         self._busy_ui_active = False
         self._task_start_time = 0.0
         self._brand_logo_photo = None
+        self._tour_overlay = CoachMarkOverlay(self._root)
+        self._help_dialog = None
 
         self._file_badge_var = tk.StringVar(value="No log loaded")
         self._status_var = tk.StringVar(value="Ready. Import an XES or XES.GZ event log to start.")
@@ -126,10 +131,27 @@ class ProcessMiningApp:
             textvariable=self._theme_var,
             values=AppTheme.get_theme_names(),
             state="readonly",
-            width=13,
+            width=15,
         )
         self._theme_combo.pack(side="left", padx=(0, 8))
         self._theme_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_theme_changed())
+
+        self._hints_btn = ttk.Button(
+            self._header_right,
+            text="?",
+            style="HeaderSecondary.TButton",
+            command=self._toggle_page_hints,
+            width=3,
+        )
+        self._hints_btn.pack(side="left", padx=(0, 6))
+
+        self._help_btn = ttk.Button(
+            self._header_right,
+            text="Help",
+            style="HeaderSecondary.TButton",
+            command=self._show_help_dialog,
+        )
+        self._help_btn.pack(side="left", padx=(0, 6))
 
         ttk.Button(
             self._header_right,
@@ -159,16 +181,15 @@ class ProcessMiningApp:
             self._explorer_panel,
             self._discovery_panel,
         ]
-        for idx, (panel, nav_label) in enumerate(zip(self._panels, self._NAV_LABELS)):
+        for panel in self._panels:
             panel.grid(row=0, column=0, sticky="nsew")
-            nav_btn = ttk.Button(
-                self._nav_container,
-                text=nav_label,
-                style="Nav.TButton",
-                command=lambda target_idx=idx: self.select_panel(target_idx),
-            )
-            nav_btn.pack(side="left", padx=3)
-            self._nav_buttons.append(nav_btn)
+
+        self._segmented_nav = SegmentedPillNav(
+            self._nav_container,
+            labels=self._NAV_LABELS,
+            on_select=self.select_panel,
+        )
+        self._segmented_nav.pack()
 
         self.select_panel(0)
 
@@ -210,16 +231,55 @@ class ProcessMiningApp:
         if not (0 <= target_idx < len(self._panels)):
             return
 
+        self._tour_overlay.hide()
         self._active_panel_index = target_idx
         target_panel = self._panels[target_idx]
         self._flush_panel_if_dirty(target_panel)
         target_panel.tkraise()
         self._refresh_nav_styles()
 
+    def _toggle_page_hints(self):
+        """show or hide floating callout bubbles pointing to controls on the active view."""
+        if self._tour_overlay.is_visible():
+            self._tour_overlay.hide()
+            return
+
+        hints = [
+            (
+                self._open_btn,
+                "Import Event Log",
+                "Open any .xes or .xes.gz log file to analyze in Pebble.",
+                "bottom",
+            ),
+            (
+                self._theme_combo,
+                "Switch Theme",
+                "Pick from 11 themes: light, soft night-eye, or high-contrast styles.",
+                "bottom",
+            ),
+        ]
+        if 0 <= self._active_panel_index < len(self._panels):
+            hints.extend(self._panels[self._active_panel_index].get_callout_hints())
+
+        self._tour_overlay.show(hints)
+
+    def _show_help_dialog(self):
+        """open (or focus) the multi-topic Help & User Guide tutorial window."""
+        if self._help_dialog is not None:
+            try:
+                if self._help_dialog.winfo_exists():
+                    self._help_dialog.lift()
+                    self._help_dialog.focus_set()
+                    return
+            except tk.TclError:
+                pass
+        self._help_dialog = HelpDialog(self._root)
+
     def _refresh_nav_styles(self):
-        for idx, btn in enumerate(self._nav_buttons):
-            btn.configure(
-                style="NavActive.TButton" if idx == self._active_panel_index else "Nav.TButton"
+        if self._segmented_nav is not None:
+            self._segmented_nav.set_active(
+                self._active_panel_index,
+                animate=True,
             )
 
     def _on_theme_changed(self):
@@ -228,6 +288,7 @@ class ProcessMiningApp:
 
     def apply_theme(self, theme_name):
         """programmatically switch the active application theme."""
+        self._tour_overlay.hide()
         AppTheme.apply(self._root, theme_name)
         self._theme_var.set(AppTheme.get_current_theme_name())
         palette = AppTheme.get_palette()
@@ -244,7 +305,8 @@ class ProcessMiningApp:
             divider.configure(bg=palette["BORDER"])
 
         self._refresh_brand_logo(palette)
-        self._refresh_nav_styles()
+        if self._segmented_nav is not None:
+            self._segmented_nav.apply_theme(palette)
         for panel in self._panels:
             panel.apply_theme(palette)
         self.set_status(f"Switched theme to '{AppTheme.get_current_theme_name()}'.")

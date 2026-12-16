@@ -102,6 +102,27 @@ class PetriNetEvaluator:
         except Exception:
             return slim_df
 
+    @staticmethod
+    def sample_slim_df_for_eval(slim_df, case_column, max_cases=1000):
+        """deterministically sample evenly spaced full cases when a log exceeds max_cases."""
+        if slim_df is None or slim_df.empty or max_cases is None or int(max_cases) <= 0:
+            total = int(slim_df[case_column].nunique()) if slim_df is not None and not slim_df.empty else 0
+            return slim_df, total, total
+
+        max_count = int(max_cases)
+        unique_cases = slim_df[case_column].drop_duplicates().tolist()
+        total_cases = len(unique_cases)
+        if total_cases <= max_count:
+            return slim_df, total_cases, total_cases
+
+        sampled_ids = [
+            unique_cases[int(i * total_cases / max_count)]
+            for i in range(max_count)
+        ]
+        sampled_set = set(sampled_ids)
+        sampled_df = slim_df[slim_df[case_column].isin(sampled_set)].copy().reset_index(drop=True)
+        return sampled_df, len(sampled_set), total_cases
+
     def evaluate_quality(
         self,
         event_log,
@@ -109,6 +130,7 @@ class PetriNetEvaluator:
         status_callback=None,
         timeout_seconds=45,
         skip_precision_if_unsound=False,
+        eval_max_cases=None,
     ):
         """compute fitness, precision, generalization, and simplicity with pm4py defaults."""
         slim_df = event_log.get_slim_dataframe()
@@ -121,6 +143,7 @@ class PetriNetEvaluator:
             status_callback=status_callback,
             timeout_seconds=timeout_seconds,
             skip_precision_if_unsound=skip_precision_if_unsound,
+            eval_max_cases=eval_max_cases,
         )
 
     def evaluate_quality_on_slim_df(
@@ -134,6 +157,7 @@ class PetriNetEvaluator:
         pm4py_event_log=None,
         timeout_seconds=45,
         skip_precision_if_unsound=False,
+        eval_max_cases=None,
     ):
         """evaluate quality metrics using a slim DataFrame or pre-converted PM4Py EventLog."""
         import pm4py
@@ -142,10 +166,29 @@ class PetriNetEvaluator:
         pm4py_constants.SHOW_PROGRESS_BAR = False
         timeout_hint = f" (timeout {int(timeout_seconds)}s)" if timeout_seconds and int(timeout_seconds) > 0 else ""
 
+        eval_sample_note = None
         if pm4py_event_log is None:
-            self._report(status_callback, "Preparing compact EventLog for replay...")
+            target_eval_df = slim_df
+            if eval_max_cases is not None and int(eval_max_cases) > 0:
+                target_eval_df, sampled_cnt, total_cnt = self.sample_slim_df_for_eval(
+                    slim_df, case_column, max_cases=int(eval_max_cases)
+                )
+                if sampled_cnt < total_cnt:
+                    eval_sample_note = (
+                        f"Fast Eval evaluated fitness/precision/generalization on "
+                        f"{sampled_cnt:,} evenly spaced cases (out of {total_cnt:,})."
+                    )
+                    self._report(
+                        status_callback,
+                        f"Preparing compact EventLog (Fast Eval sample: {sampled_cnt:,} / {total_cnt:,} cases)...",
+                    )
+                else:
+                    self._report(status_callback, "Preparing compact EventLog for replay...")
+            else:
+                self._report(status_callback, "Preparing compact EventLog for replay...")
+
             eval_log = self.prepare_pm4py_event_log(
-                slim_df=slim_df,
+                slim_df=target_eval_df,
                 case_column=case_column,
                 activity_column=activity_column,
                 timestamp_column=timestamp_column,
@@ -221,6 +264,10 @@ class PetriNetEvaluator:
             simplicity_value = float(simplicity_output)
         except Exception as error:
             errors["simplicity"] = str(error)
+
+        if eval_sample_note:
+            fitness_details = dict(fitness_details)
+            fitness_details["eval_sample_note"] = eval_sample_note
 
         quality_metrics = QualityMetrics(
             fitness=fitness_value,

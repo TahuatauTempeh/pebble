@@ -255,3 +255,39 @@ def test_fast_eval_skips_precision_on_unsound_net():
     assert "Fast Eval" in metrics.format_metric("precision")
     assert metrics.get_generalization() is not None
     assert metrics.get_simplicity() is not None
+
+
+def test_fast_eval_sampling_and_compare_job_sample():
+    event_log = _build_sepsis_like_log()
+    slim_df = event_log.get_slim_dataframe()
+    sampled_df, sampled_count, total_count = PetriNetEvaluator.sample_slim_df_for_eval(
+        slim_df,
+        event_log.get_case_column(),
+        max_cases=2,
+    )
+    assert total_count == 4
+    assert sampled_count == 2
+    assert sampled_df[event_log.get_case_column()].nunique() == 2
+
+    # verify compare job runs cleanly with Fast Eval sampling enabled
+    messages = []
+    entries, first_png, _r_name = run_compare_all_job(
+        status_callback=messages.append,
+        slim_df=slim_df,
+        case_col=event_log.get_case_column(),
+        activity_col=event_log.get_activity_column(),
+        timestamp_col=event_log.get_timestamp_column(),
+        dataset_label=event_log.get_file_name(),
+        dep_threshold=0.5,
+        noise_threshold=0.2,
+        renderer_pref="matplotlib",
+        rankdir="LR",
+        skip_precision_if_unsound=True,
+        eval_max_cases=2,
+    )
+    assert len(entries) == 3
+    # discovery still ran on all 4 cases even though evaluation sampled 2 cases
+    assert all(res.get_evaluated_cases() == 4 for res, _s, _m in entries)
+    assert any("eval_sample_note" in m.get_fitness_details() for _res, _s, m in entries)
+    assert os.path.exists(first_png)
+    os.remove(first_png)

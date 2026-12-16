@@ -7,12 +7,13 @@
 - **Import XES / .GZ...**: Open any plain `.xes` or gzip-compressed `.xes.gz` event log. Pebble automatically validates required attributes (`case:concept:name`, `concept:name`, `time:timestamp`), extracts raw XML wall-clock timezone offsets before UTC normalization, and sorts traces stably.
 - **Restore Log**: When working inside a filtered sublog, click **Restore Log** to switch back to the full imported dataset.
 - **Navigation**: Switch seamlessly between **Overview**, **Filter & Query**, **Cases**, and **Discovery**.
-- **Theme Switcher**: Switch live between 5 UI themes:
-  - `Disco Soft` (default soft neutral workspace)
-  - `Midnight Dark` (dark mode)
-  - `Nordic Mist`
-  - `Warm Paper`
-  - `Forest Sage`
+- **Theme Switcher**: Switch live between 11 UI themes:
+  - Soft/Light: `Disco Soft`, `Nordic Mist`, `Warm Paper`, `Forest Sage`
+  - Soft Night-Eye: `Midnight Dark`, `Twilight Mocha`, `Deep Pine`, `Dusk Lavender`
+  - High-Contrast: `Obsidian Neon`, `Cobalt Crisp`, `Crimson Ink`
+- **Page Hints (`?`) vs Help Guide (`Help`)**:
+  - Click **`?`** in the top-right bar to pop up context-sensitive callout bubbles pointing directly to controls on whichever page you are viewing (click any bubble or press `Esc` to close).
+  - Click **`Help`** to open the full multi-topic tutorial guide window.
 
 ## 1. Overview
 
@@ -53,5 +54,5 @@ Search cases across the full active log or latest analysis results, inspect the 
 ## 4. Discovery
 
 - **Algorithms**: Discover Petri nets using **Alpha Miner**, **Heuristics Miner**, or **Inductive Miner**, or click **Compare All 3 Miners** for a side-by-side table showing Places, **Visible** and **Silent** transitions, Arcs, Soundness, Fitness, Precision, Generalization, and Simplicity.
-- **Fast Eval & Cool Execution**: **Fast Eval (cooler)** is enabled by default with a `20s` per-metric timeout. Fitness and generalization share a single token-based replay pass, background worker processes run at lowered CPU priority, and precision is skipped automatically on unsound models (uncheck **Fast Eval (cooler)** if you want to attempt precision on unsound nets).
+- **Fast Eval & Cool Execution**: **Fast Eval (cooler)** is enabled by default with a `20s` per-metric timeout. Discovery still builds Petri nets from 100% of the active log, while quality evaluation shares a single TBR pass for fitness and generalization, samples up to `1,000` evenly spaced cases on large logs, skips precision automatically on unsound models, and uses `noise_threshold = 0.2` (IMf) for Inductive Miner comparisons. Background worker processes also run at lowered CPU priority. Uncheck **Fast Eval (cooler)** anytime if you want exact full-log evaluation on every trace.
 - **Interactive Viewer**: Zoom with buttons or scroll wheel/trackpad, drag to pan, switch `Left-to-Right (LR)` or `Top-to-Bottom (TB)` layout, pick `Auto`, `PM4Py Graphviz`, or `Built-in Layered` rendering, and export **PNG**, **SVG**, or **Metrics CSV**.

@@ -164,12 +164,13 @@ class QueryPanel(BasePanel):
         # primary run/reset actions inside builder card
         run_bar = ttk.Frame(builder_card, style="Card.TFrame")
         run_bar.pack(fill="x", pady=(6, 0))
-        ttk.Button(
+        self._run_btn = ttk.Button(
             run_bar,
             text="Run Query",
             style="Primary.TButton",
             command=self._run_single_query,
-        ).pack(side="left", padx=(0, 8))
+        )
+        self._run_btn.pack(side="left", padx=(0, 8))
         ttk.Button(
             run_bar,
             text="Reset",
@@ -262,18 +263,20 @@ class QueryPanel(BasePanel):
 
         export_box = ttk.Frame(rule_card, style="Card.TFrame")
         export_box.grid(row=1, column=0, sticky="w", pady=(8, 0))
-        ttk.Button(
+        self._activate_sublog_btn = ttk.Button(
             export_box,
             text="Use as Active Log",
             style="Primary.TButton",
             command=self._activate_current_sublog,
-        ).pack(side="left", padx=(0, 6))
-        ttk.Button(
+        )
+        self._activate_sublog_btn.pack(side="left", padx=(0, 6))
+        self._export_sublog_btn = ttk.Button(
             export_box,
             text="Export Sublog (.xes / .gz)",
             style="Secondary.TButton",
             command=self._export_sublog_xes,
-        ).pack(side="left", padx=(0, 6))
+        )
+        self._export_sublog_btn.pack(side="left", padx=(0, 6))
         ttk.Button(
             export_box,
             text="Export Summary CSV",
@@ -650,6 +653,40 @@ class QueryPanel(BasePanel):
         super().apply_theme(palette)
         active_palette = palette or AppTheme.get_palette()
         self._sidebar_divider.configure(bg=active_palette["BORDER"])
+
+    def get_callout_hints(self):
+        return [
+            (
+                self._rule_combo,
+                "Rule Type",
+                "Pick any case, event, lifecycle, attribute, date, or variant filter.",
+                "right",
+            ),
+            (
+                self._run_btn,
+                "Run Query",
+                "Executes the active rule and updates KPIs, Evidence, and Event preview.",
+                "right",
+            ),
+            (
+                self._activate_sublog_btn,
+                "Use as Active Log",
+                "Promotes this filtered result so you can chain filters or mine a sublog.",
+                "bottom",
+            ),
+            (
+                self._export_sublog_btn,
+                "Export Sublog",
+                "Saves the filtered subset cleanly to a new .xes or .xes.gz file.",
+                "bottom",
+            ),
+            (
+                self._result_tabs,
+                "Result Tabs",
+                "Inspect Matched Cases, Evidence, Ch. 11 Suite, or Filtered Event Log.",
+                "top",
+            ),
+        ]
 
     def on_log_loaded(self, event_log):
         self._event_log = event_log

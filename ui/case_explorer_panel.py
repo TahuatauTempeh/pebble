@@ -55,17 +55,17 @@ class CaseExplorerPanel(BasePanel):
         left_frame.rowconfigure(2, weight=1)
         left_frame.columnconfigure(0, weight=1)
 
-        mode_bar = ttk.Frame(left_frame, style="Card.TFrame")
-        mode_bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        self._mode_bar = ttk.Frame(left_frame, style="Card.TFrame")
+        self._mode_bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         ttk.Radiobutton(
-            mode_bar,
+            self._mode_bar,
             text="All Cases",
             variable=self._source_mode_var,
             value="all",
             command=self._refresh_case_list,
         ).pack(side="left", padx=(0, 8))
         ttk.Radiobutton(
-            mode_bar,
+            self._mode_bar,
             text="Latest Analysis Cases",
             variable=self._source_mode_var,
             value="analysis",
@@ -78,12 +78,13 @@ class CaseExplorerPanel(BasePanel):
         search_entry = ttk.Entry(search_bar, textvariable=self._search_var)
         search_entry.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         search_entry.bind("<Return>", lambda _e: self._refresh_case_list())
-        ttk.Button(
+        self._search_btn = ttk.Button(
             search_bar,
             text="Search",
             style="Secondary.TButton",
             command=self._refresh_case_list,
-        ).grid(row=0, column=1)
+        )
+        self._search_btn.grid(row=0, column=1)
 
         list_container, self._case_list_tree = self.create_scrollable_treeview(
             left_frame,
@@ -193,6 +194,28 @@ class CaseExplorerPanel(BasePanel):
             bg=active_palette["BG_SUBTLE"],
             fg=active_palette["TEXT_PRIMARY"],
         )
+
+    def get_callout_hints(self):
+        return [
+            (
+                self._mode_bar,
+                "Case Source",
+                "Browse every case in the active log or only cases from your latest query.",
+                "right",
+            ),
+            (
+                self._search_btn,
+                "Search Case ID",
+                "Filter the case list by typing a full or partial Case ID.",
+                "right",
+            ),
+            (
+                self._trace_tree,
+                "Ordered Event Trace",
+                "Step-by-step trace of the selected case; matching evidence rows are highlighted.",
+                "left",
+            ),
+        ]
 
     def on_log_loaded(self, event_log):
         self._event_log = event_log

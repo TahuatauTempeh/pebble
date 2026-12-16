@@ -67,7 +67,10 @@ Data Mining Kelompok/
 │       └── petri_net_renderer.py
 ├── ui/                                  # Modular Tkinter GUI
 │   ├── theme.py                         # 5 live themes & rounded pill button styling
+│   ├── segmented_nav.py                 # Chrona-inspired sliding segmented pill navbar
 │   ├── worker.py                        # Background thread & spawned process runners
+│   ├── tour_overlay.py                  # Floating per-page '?' callout bubble overlay
+│   ├── help_dialog.py                   # Multi-topic Help & User Guide dialog
 │   ├── base_panel.py                    # Shared KPI cards, zebra treeviews & theme hooks
 │   ├── overview_panel.py
 │   ├── query_panel.py

@@ -162,24 +162,27 @@ class DiscoveryPanel(BasePanel):
         btn_bar = ttk.Frame(control_card, style="Card.TFrame")
         btn_bar.pack(fill="x")
 
-        ttk.Button(
+        self._discover_btn = ttk.Button(
             btn_bar,
             text="1. Run Discovery",
             style="Primary.TButton",
             command=self._run_discovery,
-        ).pack(side="left", padx=(0, 8))
-        ttk.Button(
+        )
+        self._discover_btn.pack(side="left", padx=(0, 8))
+        self._eval_btn = ttk.Button(
             btn_bar,
             text="2. Evaluate Soundness & Quality",
             style="Primary.TButton",
             command=self._run_evaluation,
-        ).pack(side="left", padx=(0, 8))
-        ttk.Button(
+        )
+        self._eval_btn.pack(side="left", padx=(0, 8))
+        self._compare_btn = ttk.Button(
             btn_bar,
             text="Compare All 3 Miners",
             style="Primary.TButton",
             command=self._run_compare_all_miners,
-        ).pack(side="left", padx=(0, 14))
+        )
+        self._compare_btn.pack(side="left", padx=(0, 14))
         ttk.Button(
             btn_bar,
             text="Export PNG",
@@ -198,11 +201,12 @@ class DiscoveryPanel(BasePanel):
             style="Secondary.TButton",
             command=self._export_metrics_csv,
         ).pack(side="left", padx=(0, 12))
-        ttk.Checkbutton(
+        self._fast_eval_check = ttk.Checkbutton(
             btn_bar,
             text="Fast Eval (cooler)",
             variable=self._fast_eval_var,
-        ).pack(side="left", padx=(0, 8))
+        )
+        self._fast_eval_check.pack(side="left", padx=(0, 8))
         ttk.Button(
             btn_bar,
             text="Clear Model",
@@ -427,6 +431,34 @@ class DiscoveryPanel(BasePanel):
         )
         self._canvas.configure(highlightbackground=active_palette["BORDER"])
 
+    def get_callout_hints(self):
+        return [
+            (
+                self._algo_combo,
+                "Algorithm & Scope",
+                "Pick Alpha, Heuristics, or Inductive Miner, or limit to First N cases.",
+                "bottom",
+            ),
+            (
+                self._compare_btn,
+                "Compare All 3 Miners",
+                "Discovers Alpha, Heuristics & Inductive models and compares their metrics.",
+                "bottom",
+            ),
+            (
+                self._fast_eval_check,
+                "Fast Eval (cooler)",
+                "Evaluates quality on 1,000 sampled cases & skips slow precision on unsound nets.",
+                "bottom",
+            ),
+            (
+                self._right_tabs,
+                "Petri Net & Comparison",
+                "Zoom/pan the Petri net or click any row in the Comparison Table to inspect it.",
+                "left",
+            ),
+        ]
+
     def on_log_loaded(self, event_log):
         self._event_log = event_log
         self.reset_view()
@@ -466,12 +498,12 @@ class DiscoveryPanel(BasePanel):
 
         if algorithm == "Inductive Miner":
             self._param_label_var.set("Noise Threshold:")
-            if self._noise_threshold_var.get().strip() == "0.5":
-                self._noise_threshold_var.set("0.0")
+            if self._noise_threshold_var.get().strip() in ("0.0", "0.5"):
+                self._noise_threshold_var.set("0.2")
             self._noise_entry.configure(state="normal")
         elif algorithm == "Heuristics Miner":
             self._param_label_var.set("Dep. Threshold:")
-            if self._noise_threshold_var.get().strip() == "0.0":
+            if self._noise_threshold_var.get().strip() in ("0.0", "0.2"):
                 self._noise_threshold_var.set("0.5")
             self._noise_entry.configure(state="normal")
         else:
@@ -659,7 +691,7 @@ class DiscoveryPanel(BasePanel):
             target_log = self._resolve_target_log()
             timeout_seconds = self._parse_timeout_seconds()
             dep_val = 0.5
-            noise_val = 0.0
+            noise_val = 0.2
             if self._algorithm_var.get() == "Heuristics Miner":
                 dep_val = float(self._noise_threshold_var.get().strip())
             elif self._algorithm_var.get() == "Inductive Miner":
