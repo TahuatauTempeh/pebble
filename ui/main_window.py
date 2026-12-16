@@ -70,14 +70,14 @@ class ProcessMiningApp:
     def _build_layout(self):
         palette = AppTheme.get_palette()
         self._root.columnconfigure(0, weight=1)
-        self._root.rowconfigure(2, weight=1)
+        self._root.rowconfigure(4, weight=1)
 
         # top bar: soft Disco-inspired unified header + navigation + theme selector
-        self._header_bar = tk.Frame(self._root, bg=palette["BG_HEADER"], padx=16, pady=10)
+        self._header_bar = tk.Frame(self._root, bg=palette["BG_HEADER"], padx=12, pady=10)
         self._header_bar.grid(row=0, column=0, sticky="ew")
         self._header_bar.columnconfigure(1, weight=1)
 
-        # left cluster: brand + import/restore + dataset summary
+        # left cluster: brand + import/restore
         self._header_left = tk.Frame(self._header_bar, bg=palette["BG_HEADER"])
         self._header_left.grid(row=0, column=0, sticky="w")
 
@@ -88,52 +88,41 @@ class ProcessMiningApp:
             compound="image",
         )
         self._refresh_brand_logo(palette)
-        self._brand_label.pack(side="left", padx=(0, 14))
+        self._brand_label.pack(side="left", padx=(0, 10))
 
         self._open_btn = ttk.Button(
             self._header_left,
-            text="Import XES / .GZ...",
+            text="Import XES...",
             style="HeaderPrimary.TButton",
             command=self._prompt_open_xes,
         )
-        self._open_btn.pack(side="left", padx=(0, 8))
+        self._open_btn.pack(side="left", padx=(0, 6))
 
         self._restore_btn = ttk.Button(
             self._header_left,
-            text="Restore Log",
+            text="Restore",
             style="HeaderSecondary.TButton",
             command=self._restore_original_log,
             state="disabled",
         )
-        self._restore_btn.pack(side="left", padx=(0, 12))
-
-        ttk.Label(
-            self._header_left,
-            textvariable=self._file_badge_var,
-            style="Subtitle.TLabel",
-        ).pack(side="left")
+        self._restore_btn.pack(side="left")
 
         # center cluster: clean Disco-style view switchers
         self._nav_container = tk.Frame(self._header_bar, bg=palette["BG_HEADER"])
-        self._nav_container.grid(row=0, column=1, padx=16)
+        self._nav_container.grid(row=0, column=1, padx=4)
 
-        # right cluster: theme switcher + about
+        # right cluster: theme switcher + ?, Help, About
         self._header_right = tk.Frame(self._header_bar, bg=palette["BG_HEADER"])
         self._header_right.grid(row=0, column=2, sticky="e")
 
-        ttk.Label(
-            self._header_right,
-            text="Theme:",
-            style="Subtitle.TLabel",
-        ).pack(side="left", padx=(0, 6))
         self._theme_combo = ttk.Combobox(
             self._header_right,
             textvariable=self._theme_var,
             values=AppTheme.get_theme_names(),
             state="readonly",
-            width=15,
+            width=13,
         )
-        self._theme_combo.pack(side="left", padx=(0, 8))
+        self._theme_combo.pack(side="left", padx=(0, 6))
         self._theme_combo.bind("<<ComboboxSelected>>", lambda _e: self._on_theme_changed())
 
         self._hints_btn = ttk.Button(
@@ -143,7 +132,7 @@ class ProcessMiningApp:
             command=self._toggle_page_hints,
             width=3,
         )
-        self._hints_btn.pack(side="left", padx=(0, 6))
+        self._hints_btn.pack(side="left", padx=(0, 5))
 
         self._help_btn = ttk.Button(
             self._header_right,
@@ -151,7 +140,7 @@ class ProcessMiningApp:
             style="HeaderSecondary.TButton",
             command=self._show_help_dialog,
         )
-        self._help_btn.pack(side="left", padx=(0, 6))
+        self._help_btn.pack(side="left", padx=(0, 5))
 
         ttk.Button(
             self._header_right,
@@ -164,9 +153,25 @@ class ProcessMiningApp:
         self._header_divider = tk.Frame(self._root, height=1, bg=palette["BORDER"])
         self._header_divider.grid(row=1, column=0, sticky="ew")
 
+        # slim sub-header bar for the active dataset name (prevents long filenames squeezing navbar)
+        self._dataset_bar = tk.Frame(self._root, bg=palette["BG_SUBTLE"], padx=16, pady=4)
+        self._dataset_bar.grid(row=2, column=0, sticky="ew")
+        self._dataset_label = tk.Label(
+            self._dataset_bar,
+            textvariable=self._file_badge_var,
+            bg=palette["BG_SUBTLE"],
+            fg=palette["TEXT_SECONDARY"],
+            font=(AppTheme.FONT_FAMILY, 9),
+            anchor="w",
+        )
+        self._dataset_label.pack(fill="x", anchor="w")
+
+        self._dataset_divider = tk.Frame(self._root, height=1, bg=palette["BORDER"])
+        self._dataset_divider.grid(row=3, column=0, sticky="ew")
+
         # main workspace container holding all polymorphic BasePanel views
         self._content_frame = ttk.Frame(self._root)
-        self._content_frame.grid(row=2, column=0, sticky="nsew")
+        self._content_frame.grid(row=4, column=0, sticky="nsew")
         self._content_frame.columnconfigure(0, weight=1)
         self._content_frame.rowconfigure(0, weight=1)
 
@@ -188,6 +193,7 @@ class ProcessMiningApp:
             self._nav_container,
             labels=self._NAV_LABELS,
             on_select=self.select_panel,
+            segment_width=90,
         )
         self._segmented_nav.pack()
 
@@ -195,11 +201,11 @@ class ProcessMiningApp:
 
         # subtle hairline border above status bar
         self._status_divider = tk.Frame(self._root, height=1, bg=palette["BORDER"])
-        self._status_divider.grid(row=3, column=0, sticky="ew")
+        self._status_divider.grid(row=5, column=0, sticky="ew")
 
         # bottom status bar + elapsed timer + cancel button + progress bar
         status_bar = ttk.Frame(self._root, padding=(14, 7))
-        status_bar.grid(row=4, column=0, sticky="ew")
+        status_bar.grid(row=6, column=0, sticky="ew")
         status_bar.columnconfigure(0, weight=1)
 
         ttk.Label(status_bar, textvariable=self._status_var).grid(row=0, column=0, sticky="w")
@@ -301,8 +307,14 @@ class ProcessMiningApp:
         ):
             frame.configure(bg=palette["BG_HEADER"])
 
-        for divider in (self._header_divider, self._status_divider):
+        for divider in (self._header_divider, self._dataset_divider, self._status_divider):
             divider.configure(bg=palette["BORDER"])
+
+        self._dataset_bar.configure(bg=palette["BG_SUBTLE"])
+        self._dataset_label.configure(
+            bg=palette["BG_SUBTLE"],
+            fg=palette["TEXT_SECONDARY"],
+        )
 
         self._refresh_brand_logo(palette)
         if self._segmented_nav is not None:
