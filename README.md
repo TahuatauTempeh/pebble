@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/pebble_logo.png" alt="pebble logo" width="220">
+  <img src="assets/pebble..png" alt="pebble logo" width="220">
 </p>
 
 # Pebble — Process Mining Desktop App
